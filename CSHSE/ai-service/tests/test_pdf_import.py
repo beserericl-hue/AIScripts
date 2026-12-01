@@ -306,3 +306,33 @@ def test_ruled_tables_stay_tables(tmp_path):
     t = Document(str(out)).tables[0]
     assert t.rows[1].cells[0].text.strip() == "a."
     assert "MSCHE" in t.rows[1].cells[1].text
+
+
+def test_matrix_region_is_dropped_and_hyphens_kept(tmp_path):
+    pdf = tmp_path / "m.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    y = 80
+    for ln in ["Standard 10: Each program shall articulate transfer policies.", "a.",
+               "Describe formal policies.", "@BOX",
+               "Matrix Illustrating Relationship of Required Courses to Curriculum Standards",
+               "Instructions:", "a. Use as many versions of the Matrix as needed.",
+               "I=Introduction of topic L=Low", "Curriculum: Standards 11-20", "1. History",
+               "Standard 11: The curriculum shall include the historical roots.", "a.",
+               "The historical roots of human services.", "Response: Introduced in HSVC 103."]:
+        if ln == "@BOX":  # one wrapped paragraph = one PDF text block with 3 lines
+            page.insert_textbox(fitz.Rect(60, y - 10, 540, y + 40),
+                                "Response: Faculty follow the PSC-\nCUNY contract and evidence-\nbased practice.", fontsize=10)
+            y += 60
+            continue
+        page.insert_text((60, y), ln, fontsize=10); y += 30
+    doc.save(str(pdf))
+    out = tmp_path / "m.docx"
+    res = convert_pdf_to_docx(pdf, out)
+    assert res.method == "text"
+    text = "\n".join(_docx_text(out))
+    assert "PSC-CUNY" in text and "evidence-based" in text          # hyphens kept
+    assert "Use as many versions of the Matrix" not in text           # matrix dropped
+    assert "I=Introduction of topic" not in text
+    assert "11.a. The historical roots" in text                       # resumes after the matrix
+    assert "10.a. Describe formal policies" in text

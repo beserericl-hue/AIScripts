@@ -55,6 +55,11 @@ _STD_ROOT_RE = re.compile(r"^\s*Standard\s+(\d{1,2})\s*:", re.I)
 _SECTION_BREAK_RE = re.compile(
     r"^\s*(?:[IVX]{1,4}\.\s+\S|[A-J]\.\s+[A-Z][a-z]|\d{1,2}\.\s+[A-Z][a-z]|.{0,40}\bMatrix\b)"
 )
+# Official template titles: "Matrix of CSHSE Standards and Human Services
+# Courses" (TOC / section) and "Matrix Illustrating Relationship of Required
+# Courses to Curriculum Standards" (the matrix pages themselves).
+_MATRIX_TITLE_RE = re.compile(r"^\s*Matrix\s+(?:of\s+CSHSE\s+Standards|Illustrating\s+(?:the\s+)?Relationship)", re.I)
+_CURRICULUM_RESUME_RE = re.compile(r"^\s*(?:Curriculum\s*:\s*Standards|\d{1,2}\.\s+[A-Z][a-z]+(?:\s|$))")
 _BARE_SPEC_RE = re.compile(r"^\s*([a-j])\.\s+(\S.*)$", re.I | re.S)
 
 
@@ -137,7 +142,9 @@ def _reflow(lines: list[str]) -> list[str]:
 
     def flush() -> None:
         s = " ".join(cur).strip()
-        s = re.sub(r"(\w)- (\w)", r"\1\2", s)          # de-hyphenate line breaks
+        # A line-end hyphen in a Word-exported PDF is almost always a real
+        # compound ("PSC-CUNY", "evidence-based"), not a split word: keep it.
+        s = re.sub(r"(\w)- (\w)", r"\1-\2", s)
         s = re.sub(r"\s+", " ", s)
         # The letter and its period are often separate PDF lines ("a" / "."),
         # so normalise again after joining: "a ." → "a.".
@@ -162,6 +169,61 @@ def _cell_paragraphs(text: str) -> list[str]:
     return _reflow([_clean_line(x) for x in (text or "").split("\n")])
 
 
+def _cell_plain(cell) -> str:
+    """Plain text of a cell built by ``_table_rows`` (list of ('p'|'img', …))."""
+    if isinstance(cell, str):
+        return cell
+    return "\n".join(v for k, v in (cell or []) if k == "p")
+
+
+def _table_rows(table, page_dict: dict) -> list[list[list[tuple]]]:
+    """A PyMuPDF table → rows of cells, each cell a list of ('p', text) and
+    ('img', image_block) items IN READING ORDER. Paragraphs come from the page's
+    own text BLOCKS inside the cell, so a prompt and its answer stay separate
+    paragraphs (the walker reads a marker-less cell as prompt = first paragraph,
+    answer = the rest). Falls back to the table's extracted text."""
+    import fitz
+
+    blocks = page_dict.get("blocks", [])
+    fallback = table.extract()
+    out: list[list[list[tuple]]] = []
+    for ri, row in enumerate(table.rows):
+        cells: list[list[tuple]] = []
+        for ci, bbox in enumerate(row.cells):
+            items: list[tuple] = []
+            if bbox:
+                rect = fitz.Rect(bbox)
+                for b in blocks:
+                    if b.get("type") == 1:
+                        br = fitz.Rect(b["bbox"])
+                        c = fitz.Point((br.x0 + br.x1) / 2, (br.y0 + br.y1) / 2)
+                        if rect.contains(c) and min(b.get("width", 0), b.get("height", 0)) >= MIN_IMAGE_SIDE:
+                            items.append((br.y0, "img", b))
+                        continue
+                    lines = []
+                    for ln in b.get("lines", []):
+                        lr = fitz.Rect(ln["bbox"])
+                        c = fitz.Point((lr.x0 + lr.x1) / 2, (lr.y0 + lr.y1) / 2)
+                        if rect.contains(c):
+                            lines.append(_clean_line("".join(sp.get("text", "") for sp in ln.get("spans", []))))
+                    if any(x.strip() for x in lines):
+                        y = min(fitz.Rect(ln["bbox"]).y0 for ln in b.get("lines", [])
+                                if rect.contains(fitz.Point((fitz.Rect(ln["bbox"]).x0 + fitz.Rect(ln["bbox"]).x1) / 2,
+                                                            (fitz.Rect(ln["bbox"]).y0 + fitz.Rect(ln["bbox"]).y1) / 2)))
+                        for ptxt in _reflow(lines):
+                            items.append((y, "p", ptxt))
+                            y += 0.001
+            items.sort(key=lambda x: x[0])
+            cell = [(k, v) for _, k, v in items]
+            if not cell:
+                txt = (fallback[ri][ci] if ri < len(fallback) and ci < len(fallback[ri]) else "") or ""
+                cell = [("p", p) for p in _cell_paragraphs(txt)]
+            cells.append(cell)
+        if any(any(k == "img" or (v or "").strip() for k, v in c) for c in cells):
+            out.append(cells)
+    return out
+
+
 def _image_bytes(block: dict) -> bytes | None:
     """Image block → bytes python-docx can embed (PNG/JPEG/GIF/BMP)."""
     data = block.get("image")
@@ -181,8 +243,9 @@ def _image_bytes(block: dict) -> bytes | None:
         return None
 
 
-def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
-    """Rebuild the PDF as a DOCX from its text layer. Returns (paragraphs, tables, images)."""
+def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
+    """Rebuild the PDF as a DOCX from its text layer. Returns (paragraphs, tables,
+    images, chars deliberately dropped — page furniture and the curriculum matrix)."""
     import fitz
     from docx import Document
     from docx.shared import Inches
@@ -198,7 +261,7 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
         tables: list[tuple] = []
         try:
             for t in page.find_tables().tables:
-                rows = [r for r in t.extract() if any((c or "").strip() for c in r)]
+                rows = _table_rows(t, d)
                 if rows and max(len(r) for r in rows) >= 2:
                     tables.append((fitz.Rect(t.bbox), rows))
         except Exception:  # noqa: BLE001 — table detection is best-effort
@@ -224,6 +287,7 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
     repeat = max(3, REPEAT_SHARE * len(pages))
     out = Document()
     n_par = n_tab = n_img = 0
+    dropped = [0]
     # A bare spec letter ("a.") is often its own PDF block, with the
     # specification text in the next block. The template walker reads
     # "a. <specification>" as one paragraph, so hold the letter and prefix it
@@ -234,7 +298,19 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
     # the current Standard and the NEXT expected letter, and qualify a bare
     # letter only when it is exactly that next letter — so an "a." list inside
     # an answer is never mistaken for a specification.
-    ctx = {"std": None, "next": "a"}
+    ctx = {"std": None, "next": "a", "seen_std": False, "in_matrix": False}
+
+    def track_region(text: str) -> None:
+        """The curriculum matrix ("Matrix of CSHSE Standards and Human Services
+        Courses" + its instructions, coding key and grids) is not part of the
+        self-study. Skip it from its title to the next curriculum heading — but
+        only after the first Standard, so the table of contents is untouched."""
+        if _STD_ROOT_RE.match(text) or _CURRICULUM_RESUME_RE.match(text):
+            ctx["in_matrix"] = False
+        elif ctx["seen_std"] and _MATRIX_TITLE_RE.match(text):
+            ctx["in_matrix"] = True
+        if _STD_ROOT_RE.match(text):
+            ctx["seen_std"] = True
 
     def qualify(text: str) -> str:
         m = _STD_ROOT_RE.match(text)
@@ -256,7 +332,7 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
 
     def note_table(rows: list) -> None:
         for row in rows:
-            first = (row[0] or "").strip() if row else ""
+            first = _cell_plain(row[0]).strip() if row else ""
             m = _STD_ROOT_RE.match(first)
             if m:
                 ctx["std"], ctx["next"] = m.group(1), "a"
@@ -296,6 +372,10 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
             else:
                 out.add_paragraph(letter)
                 n_par += 1
+        track_region(text)
+        if ctx["in_matrix"]:
+            dropped[0] += len(text)
+            return
         out.add_paragraph(qualify(text))
         n_par += 1
 
@@ -326,8 +406,9 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
             t = _norm(" ".join(lines))
             if not t:
                 continue
-            if edge and (edge_text[t] >= repeat or re.fullmatch(r"(page\s*)?\d{1,4}", t)):
-                continue  # running header / footer / page number
+            if (edge and edge_text[t] >= repeat) or re.fullmatch(r"(page\s*)?\d{1,4}", t):
+                dropped[0] += len(t)
+                continue  # running header / footer / page number (anywhere)
             # Keep the web links that sit in this block as text (the reviewer
             # reads cited URLs; the PDF stores them as link annotations).
             for rect, uri in links:
@@ -342,18 +423,33 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
                 flush_letter()
             if kind == "table":
                 note_table(obj)
+                if ctx["in_matrix"]:
+                    dropped[0] += sum(len(v) for row in obj for c in row for k, v in c if k == "p")
+                    continue  # the curriculum matrix is not part of the self-study
                 ncol = max(len(r) for r in obj)
                 tb = out.add_table(rows=len(obj), cols=ncol)
                 for i, row in enumerate(obj):
                     for j in range(ncol):
                         cell = tb.cell(i, j)
-                        paras = _cell_paragraphs(row[j] if j < len(row) else "")
-                        if paras:
-                            cell.paragraphs[0].text = paras[0]
-                            for extra in paras[1:]:
-                                cell.add_paragraph(extra)
+                        first = True
+                        for kind2, val in (row[j] if j < len(row) else []):
+                            para = cell.paragraphs[0] if first else cell.add_paragraph()
+                            first = False
+                            if kind2 == "p":
+                                para.text = val
+                            else:
+                                data = _image_bytes(val)
+                                if data:
+                                    try:
+                                        w = min(5.5, max(1.0, (val["bbox"][2] - val["bbox"][0]) / 72.0))
+                                        para.add_run().add_picture(io.BytesIO(data), width=Inches(w))
+                                        n_img += 1
+                                    except Exception:  # noqa: BLE001
+                                        pass
                 n_tab += 1
             elif kind == "img":
+                if ctx["in_matrix"]:
+                    continue
                 data = _image_bytes(obj)
                 if not data:
                     continue
@@ -368,7 +464,7 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int]:
                     emit(p)
     flush_letter()
     out.save(str(docx_path))
-    return n_par, n_tab, n_img
+    return n_par, n_tab, n_img, dropped[0]
 
 
 def _docx_counts(docx_path: Path) -> tuple[int, int, int]:
@@ -427,11 +523,13 @@ def convert_pdf_to_docx(pdf_path: str | Path, docx_path: str | Path) -> PdfConve
 
         notes: list[str] = []
         if not scanned:
-            n_par, n_tab, n_img = _build_docx_from_text(doc, docx_path)
+            n_par, n_tab, n_img, dropped = _build_docx_from_text(doc, docx_path)
             _, _, chars = _docx_counts(docx_path)
             # Safety net: if the rebuild lost most of the text, OCR instead of
             # importing a near-empty document.
-            if chars >= 0.5 * text_chars:
+            # Text removed on purpose (headers, page numbers, matrix) counts as
+            # accounted for; only UNEXPLAINED loss triggers the OCR fallback.
+            if chars + dropped >= 0.5 * text_chars:
                 return PdfConversion("text", pages, text_chars, n_par, n_tab, n_img)
             notes.append(f"text rebuild kept only {chars} of {text_chars} characters; used OCR")
             log.warning("pdf text rebuild lost text (%s/%s chars) — falling back to OCR", chars, text_chars)
