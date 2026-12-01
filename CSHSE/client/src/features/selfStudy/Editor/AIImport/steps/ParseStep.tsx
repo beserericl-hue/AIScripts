@@ -36,6 +36,8 @@ const STALL_AFTER_MS = 30000;
 const STAGE_LABELS: Record<string, string> = {
   download_s3: 'Downloading document',
   format_detect: 'Detecting format',
+  pdf_to_docx: 'Converting PDF to Word',
+  format_detect_docx: 'Detecting format (converted document)',
   mammoth: 'Document Reader',
   deep_walker: 'Reading structure',
   matcher: 'Matching to specifications',

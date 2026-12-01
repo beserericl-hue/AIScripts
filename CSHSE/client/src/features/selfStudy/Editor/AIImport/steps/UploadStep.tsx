@@ -138,7 +138,7 @@ export function UploadStep(): JSX.Element {
     <div className="max-w-3xl space-y-6 p-8">
       <h2 className="text-2xl font-semibold text-gray-900">Upload your self-study document</h2>
       <p className="text-sm text-gray-600">
-        Drop a .docx file (PDF accepted as a fallback). The AI service will auto-detect whether
+        Drop your self-study as a Word (.docx) or PDF file. The AI service will auto-detect whether
         this is a finished free-form self-study or a partially-filled template and route accordingly.
         Importing a standalone CV, syllabus, or project? Mark it below and we&rsquo;ll file it directly &mdash;
         no parsing.
@@ -190,8 +190,8 @@ export function UploadStep(): JSX.Element {
             </>
           ) : (
             <>
-              <div className="font-medium text-gray-700">Drop a .docx file here, or click to browse</div>
-              <div className="text-sm text-gray-500">Max 100 MB. PDF accepted as a fallback.</div>
+              <div className="font-medium text-gray-700">Drop a Word (.docx) or PDF file here, or click to browse</div>
+              <div className="text-sm text-gray-500">Max 100 MB. A PDF is converted to Word automatically, tables included.</div>
             </>
           )}
         </div>
