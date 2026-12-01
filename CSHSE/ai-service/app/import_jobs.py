@@ -515,10 +515,27 @@ def _run_pipeline(job: JobRecord) -> None:
         size_mb = docx_path.stat().st_size / 1024 / 1024
         _stage_done(job, "download_s3", f"{size_mb:.1f} MB")
 
+        # What did we actually get? Sniff the BYTES, never the file name.
+        from app.splitter.pdf_to_docx import (
+            NOT_DOCX_OR_PDF_MESSAGE, PdfImportError, convert_pdf_to_docx, is_pdf, is_zip,
+        )
+        source_is_pdf = is_pdf(docx_path)
+        if source_is_pdf:
+            pdf_path = tmp_dir / "source.pdf"
+            docx_path.rename(pdf_path)
+            docx_path = pdf_path  # MCC walker + PDF detection read the PDF itself
+        elif not is_zip(docx_path):
+            job.errors.append(NOT_DOCX_OR_PDF_MESSAGE)
+            job.status = "failed"
+            _publish_status(job)
+            _publish_terminal(job)
+            return
+
         # Stage 2: format detection
         _stage_started(job, "format_detect", "")
         from app.splitter.format_detector import detect_format
-        if job.force_format in ("template", "self_study", "mcc_narrative"):
+        forced = job.force_format in ("template", "self_study", "mcc_narrative")
+        if forced:
             from app.splitter.format_detector import FormatDetection
             job.format = FormatVerdict(
                 format=job.force_format,
@@ -534,7 +551,36 @@ def _run_pipeline(job: JobRecord) -> None:
                 signals=dict(det.signals),
                 reasoning=det.reasoning,
             )
-        _stage_done(job, "format_detect", f"{job.format.format} ({job.format.confidence:.2f})")
+
+        # A PDF that is NOT an MCC narrative (e.g. the official CSHSE template or
+        # a free-form self-study exported to PDF) is converted to DOCX so it gets
+        # exactly the same template / self-study parsing as a Word upload.
+        if source_is_pdf and job.format.format != "mcc_narrative":
+            _stage_done(job, "format_detect", "PDF — converting to a Word document first")
+            _stage_started(job, "pdf_to_docx", "PDF → Word (tables and paragraphs)")
+            converted = tmp_dir / "source.docx"
+            try:
+                conv = convert_pdf_to_docx(docx_path, converted)
+            except PdfImportError as exc:
+                job.errors.append(str(exc))
+                job.status = "failed"
+                _publish_status(job)
+                _publish_terminal(job)
+                return
+            _stage_done(job, "pdf_to_docx", conv.summary())
+            docx_path = converted
+            _stage_started(job, "format_detect_docx", "")
+            if not forced:
+                det = detect_format(str(docx_path))
+                job.format = FormatVerdict(
+                    format=det.format,
+                    confidence=det.confidence,
+                    signals={**dict(det.signals), "converted_from_pdf": True, "pdf_conversion": conv.method},
+                    reasoning=f"{det.reasoning} (converted from PDF via {conv.method})",
+                )
+            _stage_done(job, "format_detect_docx", f"{job.format.format} ({job.format.confidence:.2f})")
+        else:
+            _stage_done(job, "format_detect", f"{job.format.format} ({job.format.confidence:.2f})")
 
         # Stages 3-N: dispatch to the right pipeline.
         if job.format.format == "mcc_narrative":

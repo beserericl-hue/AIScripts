@@ -46,7 +46,8 @@ describe('<UploadStep />', () => {
 
   it('renders the drop zone copy and a disabled Next button when no file is staged', () => {
     render(<UploadStep />);
-    expect(screen.getByText(/Drop a \.docx file here/i)).toBeInTheDocument();
+    expect(screen.getByText(/Drop a Word \(\.docx\) or PDF file here/i)).toBeInTheDocument();
+    expect(screen.getByText(/A PDF is converted to Word automatically/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /next/i })).toBeDisabled();
   });
 
