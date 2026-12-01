@@ -169,6 +169,26 @@ def _cell_paragraphs(text: str) -> list[str]:
     return _reflow([_clean_line(x) for x in (text or "").split("\n")])
 
 
+_TERMINAL_RE = re.compile(r"[.!?:;)\]\"”’]\s*$")
+_FUNCTION_WORD_RE = re.compile(
+    r"\b(?:the|a|an|and|or|of|in|to|for|with|on|at|by|from|as|their|its|our|this|that|these|is|are|was|were)\s*$", re.I
+)
+
+
+def _continues(prev: str, nxt: str) -> bool:
+    """Does ``nxt`` (first text on a new page) continue the sentence ``prev``
+    ended the previous page with?"""
+    prev, nxt = (prev or "").rstrip(), (nxt or "").lstrip()
+    if not prev or not nxt or _TERMINAL_RE.search(prev) or _MARK_RE.match(nxt):
+        return False
+    return nxt[0].islower() or prev.endswith("-") or bool(_FUNCTION_WORD_RE.search(prev))
+
+
+def _join_across(prev: str, nxt: str) -> str:
+    prev, nxt = prev.rstrip(), nxt.lstrip()
+    return prev + nxt if prev.endswith("-") else f"{prev} {nxt}"
+
+
 def _cell_plain(cell) -> str:
     """Plain text of a cell built by ``_table_rows`` (list of ('p'|'img', …))."""
     if isinstance(cell, str):
@@ -342,6 +362,10 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
                 ctx["next"] = chr(ord(lm.group(1).lower()) + 1)
 
     lone_char: list[str] = []
+    # Cross-page joins: a sentence that runs over a page break must stay ONE
+    # paragraph ("…dynamic, and" / "resilient nature…"), in prose or in a
+    # table cell continued on the next page.
+    last: dict = {"para": None, "page_end": False}
 
     def emit(text: str) -> None:
         nonlocal n_par
@@ -376,7 +400,13 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
         if ctx["in_matrix"]:
             dropped[0] += len(text)
             return
-        out.add_paragraph(qualify(text))
+        text = qualify(text)
+        if last["page_end"] and last["para"] is not None and _continues(last["para"].text, text):
+            last["para"].text = _join_across(last["para"].text, text)
+            last["page_end"] = False
+            return
+        last["para"] = out.add_paragraph(text)
+        last["page_end"] = False
         n_par += 1
 
     def flush_letter() -> None:
@@ -426,6 +456,19 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
                 if ctx["in_matrix"]:
                     dropped[0] += sum(len(v) for row in obj for c in row for k, v in c if k == "p")
                     continue  # the curriculum matrix is not part of the self-study
+                # The first row continuing a sentence from the previous page.
+                if last["page_end"] and last["para"] is not None and obj:
+                    row0 = obj[0]
+                    if row0 and not _cell_plain(row0[0]).strip() and len(row0) > 1:
+                        cell0 = row0[-1] if _cell_plain(row0[-1]).strip() else row0[1]
+                        if cell0 and cell0[0][0] == "p" and _continues(last["para"].text, cell0[0][1]):
+                            last["para"].text = _join_across(last["para"].text, cell0[0][1])
+                            del cell0[0]
+                            if not any(_cell_plain(c).strip() or any(k == "img" for k, _ in c) for c in row0):
+                                obj = obj[1:]
+                last["page_end"] = False
+                if not obj:
+                    continue
                 ncol = max(len(r) for r in obj)
                 tb = out.add_table(rows=len(obj), cols=ncol)
                 for i, row in enumerate(obj):
@@ -447,7 +490,17 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
                                     except Exception:  # noqa: BLE001
                                         pass
                 n_tab += 1
+                # Remember the last row's answer paragraph for a cross-page join.
+                lastrow = tb.rows[-1].cells
+                tgt = None
+                for c in reversed(lastrow):
+                    ps = [q for q in c.paragraphs if (q.text or "").strip()]
+                    if ps:
+                        tgt = ps[-1]
+                        break
+                last["para"] = tgt
             elif kind == "img":
+                last["para"], last["page_end"] = None, False
                 if ctx["in_matrix"]:
                     continue
                 data = _image_bytes(obj)
@@ -462,6 +515,7 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
             else:
                 for p in _reflow(obj):
                     emit(p)
+        last["page_end"] = True
     flush_letter()
     out.save(str(docx_path))
     return n_par, n_tab, n_img, dropped[0]
