@@ -336,3 +336,26 @@ def test_matrix_region_is_dropped_and_hyphens_kept(tmp_path):
     assert "I=Introduction of topic" not in text
     assert "11.a. The historical roots" in text                       # resumes after the matrix
     assert "10.a. Describe formal policies" in text
+
+
+def test_sentence_over_a_page_break_stays_one_paragraph(tmp_path):
+    pdf = tmp_path / "pb.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_textbox(fitz.Rect(60, 80, 540, 140), "Standard 2: The program shall have a philosophical base.", fontsize=10)
+    p1.insert_textbox(fitz.Rect(60, 700, 540, 760),
+                      "Response: The interdependent, dynamic, and", fontsize=10)
+    p2 = doc.new_page()
+    p2.insert_textbox(fitz.Rect(60, 120, 540, 180),
+                      "resilient nature of systems provides a conceptual framework.", fontsize=10)
+    p2.insert_textbox(fitz.Rect(60, 220, 540, 280), "Students also complete a practicum.", fontsize=10)
+    p3 = doc.new_page()
+    p3.insert_textbox(fitz.Rect(60, 120, 540, 180), "A separate paragraph that is complete.", fontsize=10)
+    doc.save(str(pdf))
+    out = tmp_path / "pb.docx"
+    convert_pdf_to_docx(pdf, out)
+    paras = _docx_text(out)
+    assert "Response: The interdependent, dynamic, and resilient nature of systems provides a conceptual framework." in paras
+    # NEGATIVE: a paragraph that ENDED its page is not glued to the next page.
+    assert "Students also complete a practicum." in paras
+    assert "A separate paragraph that is complete." in paras
