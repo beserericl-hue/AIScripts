@@ -2,7 +2,7 @@
 
 A PDF without MCC-narrative markers was sent straight into the DOCX reader and
 failed with ``BadZipFile: File is not a zip file``. PDFs are now converted to
-DOCX (pdf2docx; OCR for scans) and then get the normal template / self-study
+DOCX (from PyMuPDF's text layer; OCR for scans) and then get the normal template / self-study
 parsing. These tests pin the converter and the dispatcher.
 """
 from __future__ import annotations
@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 fitz = pytest.importorskip("fitz")
-pytest.importorskip("pdf2docx")
 
 from app import import_jobs  # noqa: E402
 from app.splitter.format_detector import detect_format  # noqa: E402
@@ -78,7 +77,7 @@ def test_text_pdf_converts_with_layout_and_is_detected_as_template(tmp_path):
     pdf = _template_pdf(tmp_path / "t.pdf")
     out = tmp_path / "t.docx"
     res = convert_pdf_to_docx(pdf, out)
-    assert res.method == "pdf2docx"
+    assert res.method == "text"
     assert res.pages == 4
     assert is_zip(out) and not is_pdf(out)
     det = detect_format(str(out))
@@ -203,3 +202,107 @@ def test_negative_encrypted_pdf_fails_with_a_plain_message(tmp_path, dispatch):
     assert calls == []
     assert any("password-protected" in e for e in job.errors)
     assert not any("Traceback" in e for e in job.errors)
+
+
+# ── text-layer rebuild details ──────────────────────────────────────────────
+
+def _docx_text(path: Path) -> list[str]:
+    from docx import Document
+    d = Document(str(path))
+    out = [p.text for p in d.paragraphs if p.text.strip()]
+    for t in d.tables:
+        for r in t.rows:
+            for c in r.cells:
+                out += [p.text for p in c.paragraphs if p.text.strip()]
+    return out
+
+
+def _paragraph_template_pdf(path: Path) -> Path:
+    """Paragraph-form standard with a running header/footer on every page, a
+    letter and its period split across lines ("a" / "."), an "a." list INSIDE
+    an answer, and a curriculum-matrix section whose own a./b./c. are not specs."""
+    doc = fitz.open()
+    body = [
+        ["Standard 16: The curriculum shall provide knowledge and skills.",
+         "a", ".", "Theory and knowledge bases of prevention.",
+         "Response: Stella and Charles Guttman Community College of the City University of New York teaches this.",
+         "b.", "Assess and analyze the needs of clients.",
+         "Response: Students practice three steps:",
+         "a. Intake interviewing in week 2", "b. Case notes in week 3"],
+        ["c.", "Knowledge and skill development in case management.",
+         "Response: Covered in HSVC 113.",
+         "Matrix of CSHSE Standards and Human Services Courses",
+         "a. Use as many versions of the Matrix as needed.",
+         "b. List every course.", "c. The courses listed on this Matrix must include all."],
+    ]
+    for pn, lines in enumerate(body):
+        page = doc.new_page()
+        page.insert_text((150, 40), "Council for Standards in Human Service Education", fontsize=11)
+        page.insert_text((200, 58), "Self-Study Template July 2020", fontsize=11)
+        page.insert_text((300, 800), str(pn + 10), fontsize=9)
+        y = 120
+        for ln in lines:
+            page.insert_text((60, y), ln, fontsize=10)
+            y += 40 if ln in ("a", ".", "b.", "c.") else 22
+    # three more header-only pages so the banner repeats on >=3 pages
+    for pn in range(2):
+        page = doc.new_page()
+        page.insert_text((150, 40), "Council for Standards in Human Service Education", fontsize=11)
+        page.insert_text((200, 58), "Self-Study Template July 2020", fontsize=11)
+        page.insert_text((300, 800), str(pn + 12), fontsize=9)
+        page.insert_text((60, 200), "Appendix page with supporting narrative text for the reader.", fontsize=10)
+    doc.save(str(path))
+    return path
+
+
+def test_text_is_exact_and_page_furniture_is_dropped(tmp_path):
+    out = tmp_path / "p.docx"
+    res = convert_pdf_to_docx(_paragraph_template_pdf(tmp_path / "p.pdf"), out)
+    assert res.method == "text"
+    text = "\n".join(_docx_text(out))
+    assert "Stella and Charles Guttman Community College of the City University of New York" in text
+    assert "Council for Standards in Human Service Education" not in text   # running header
+    assert "Self-Study Template July 2020" not in text
+    assert not any(t.strip() in ("10", "11", "12", "13") for t in _docx_text(out))  # page numbers
+
+
+def test_bare_letters_become_spec_headings_only_in_sequence(tmp_path):
+    out = tmp_path / "p.docx"
+    convert_pdf_to_docx(_paragraph_template_pdf(tmp_path / "p.pdf"), out)
+    paras = _docx_text(out)
+    assert any(p.startswith("16.a. Theory and knowledge bases") for p in paras)   # "a" + "." joined
+    assert any(p.startswith("16.b. Assess and analyze") for p in paras)
+    assert any(p.startswith("16.c. Knowledge and skill development") for p in paras)  # across a page
+    # NEGATIVE: an a./b. list inside an answer is not a specification
+    assert any(p.startswith("a. Intake interviewing") for p in paras)
+    assert not any(p.startswith("16.a. Intake") for p in paras)
+    # NEGATIVE: the matrix section's own a./b./c. are not Standard 16 specs
+    assert not any("Matrix must include" in p and p.startswith("16.") for p in paras)
+    from app.splitter.template_walker import walk_template_docx
+    secs, _ = walk_template_docx(str(out), base_id="t")
+    specs = {((s.flags or {}).get("templateStandardHint"), (s.flags or {}).get("templateSpecHint")) for s in secs}
+    assert {("16", "a"), ("16", "b"), ("16", "c")} <= specs
+    assert ("16", "d") not in specs and ("16", "e") not in specs
+
+
+def test_ruled_tables_stay_tables(tmp_path):
+    """The official template's per-Standard table (letter column + answer column)."""
+    pdf = tmp_path / "tbl.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    rows = [("Standard 1: The program objective.", ""), ("a.", "Regionally accredited. Response: Yes, by MSCHE."),
+            ("b.", "Primary objective. Response: Preparing professionals.")]
+    x0, x1, x2, y = 60, 110, 540, 100
+    for left, right in rows:
+        page.draw_rect(fitz.Rect(x0, y, x1, y + 40)); page.draw_rect(fitz.Rect(x1, y, x2, y + 40))
+        page.insert_text((x0 + 4, y + 16), left, fontsize=9)
+        page.insert_text((x1 + 4, y + 16), right, fontsize=9)
+        y += 40
+    doc.save(str(pdf))
+    out = tmp_path / "tbl.docx"
+    res = convert_pdf_to_docx(pdf, out)
+    assert res.docx_tables >= 1
+    from docx import Document
+    t = Document(str(out)).tables[0]
+    assert t.rows[1].cells[0].text.strip() == "a."
+    assert "MSCHE" in t.rows[1].cells[1].text
