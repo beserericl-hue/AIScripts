@@ -359,3 +359,35 @@ def test_sentence_over_a_page_break_stays_one_paragraph(tmp_path):
     # NEGATIVE: a paragraph that ENDED its page is not glued to the next page.
     assert "Students also complete a practicum." in paras
     assert "A separate paragraph that is complete." in paras
+
+
+def test_nested_table_is_not_duplicated_or_used_as_join_target(tmp_path):
+    """A roster table nested inside a spec answer cell (Guttman 7.b) must not be
+    emitted twice, and a next-page continuation must join the ANSWER, not the
+    roster's last cell."""
+    pdf = tmp_path / "nest.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page()
+    outer = fitz.Rect(60, 100, 560, 780)
+    p1.draw_rect(outer)
+    p1.draw_line(fitz.Point(110, 100), fitz.Point(110, 780))
+    p1.draw_line(fitz.Point(60, 380), fitz.Point(560, 380))
+    p1.insert_text((64, 120), "b.", fontsize=9)
+    p1.insert_textbox(fitz.Rect(114, 104, 556, 140), "Provide a table of staff. Response:", fontsize=9)
+    inner = fitz.Rect(130, 150, 540, 230)
+    p1.draw_rect(inner); p1.draw_line(fitz.Point(330, 150), fitz.Point(330, 230)); p1.draw_line(fitz.Point(130, 190), fitz.Point(540, 190))
+    p1.insert_text((134, 172), "Bibi Rozario", fontsize=9); p1.insert_text((334, 172), "Career Strategist", fontsize=9)
+    p1.insert_text((134, 212), "Nancy Dessables", fontsize=9); p1.insert_text((334, 212), "Fieldwork Coordinator", fontsize=9)
+    p1.insert_text((64, 400), "c.", fontsize=9)
+    p1.insert_textbox(fitz.Rect(114, 384, 556, 776),
+                      "Describe the process for evaluation. Response: Staff evaluations support future personnel decisions,", fontsize=9)
+    p2 = doc.new_page()
+    p2.draw_rect(fitz.Rect(60, 100, 560, 200)); p2.draw_line(fitz.Point(110, 100), fitz.Point(110, 200))
+    p2.insert_textbox(fitz.Rect(114, 104, 556, 196), "including merit-based salary increases.", fontsize=9)
+    doc.save(str(pdf))
+    out = tmp_path / "nest.docx"
+    convert_pdf_to_docx(pdf, out)
+    text = "\n".join(_docx_text(out))
+    assert text.count("Bibi Rozario") == 1                                  # not duplicated
+    assert "personnel decisions, including merit-based salary increases." in text
+    assert "Career Strategist including merit-based" not in text             # NEGATIVE: wrong join target
