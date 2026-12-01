@@ -1703,6 +1703,18 @@ def _run_template_pipeline(job: JobRecord, docx_path: Path) -> None:
             hkey = f"{std_hint}.{spec_hint}"
             hbucket = buckets.get(hkey)
             if hbucket is None:
+                # The document's LETTER isn't in this level's catalog — often an
+                # older template version whose lettering differs (Guttman's July
+                # 2020 template labels "Reflection on professional self" 19.f; the
+                # 2025 catalog has it as 19.e). Match the specification TEXT
+                # against the catalog specs of the same Standard first.
+                alt = _catalog_spec_by_prompt(buckets, std_hint, sec.heading or "")
+                if alt is not None:
+                    hkey, hbucket = alt, buckets[alt]
+                    job.warnings.append(
+                        f"template spec {std_hint}.{spec_hint} matched catalog {alt} by its text (different template lettering)"
+                    )
+            if hbucket is None:
                 # The template document defines a spec the level catalog lacks
                 # (the ai-service associate catalog is derived from baccalaureate
                 # and misses some specs, e.g. Field Experience 20.f–j). Trust the
@@ -1936,6 +1948,34 @@ def _run_template_pipeline(job: JobRecord, docx_path: Path) -> None:
     job.buckets = buckets
     job.tags = tags
     job.introductions = intro_struct
+
+
+def _norm_words(s: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (s or "").lower())
+
+
+def _catalog_spec_by_prompt(buckets: dict, std: str, heading: str) -> str | None:
+    """Catalog bucket key in Standard ``std`` whose specification text the
+    section's heading prompt reproduces ("19.f. Reflection on professional self
+    (e.g., …)" → "19.e"). Requires a near-exact text match and an empty target
+    narrative list, so it never steals or merges a real spec."""
+    words = _norm_words(re.sub(r"^\s*\d{1,2}\s*\.?\s*[a-j]\s*[.)]?\s*", "", heading or ""))
+    if len(words) < 3:
+        return None
+    best, best_score = None, 0.0
+    for key, b in buckets.items():
+        if not key.startswith(f"{std}.") or b.get("narratives"):
+            continue
+        target = _norm_words(b.get("specPrompt") or "")
+        if len(target) < 3:
+            continue
+        n = min(len(target), len(words))
+        prefix = sum(1 for a, c in zip(words[:n], target[:n]) if a == c) / n
+        overlap = len(set(words) & set(target)) / len(set(target))
+        score = max(prefix, overlap if overlap >= 0.9 else 0.0)
+        if score > best_score:
+            best, best_score = key, score
+    return best if best_score >= 0.9 else None
 
 
 def _run_self_study_pipeline(job: JobRecord, docx_path: Path) -> None:

@@ -235,6 +235,7 @@ export function mergeImportIntoReviewState(
       continue;
     }
     // Merge per kind.
+    let bucketChanged = false;
     for (const kindKey of ['narratives', 'evidenceText', 'evidenceFiles'] as const) {
       const incomingItems: any[] = incomingBucket[kindKey] || [];
       const existingItems: any[] = existing[kindKey] || [];
@@ -276,9 +277,24 @@ export function mergeImportIntoReviewState(
         existingIds.add(stamped.sectionId);
       }
       existing[kindKey] = merged;
+      if (replaced > 0 || added > 0) bucketChanged = true;
       counts[kindKey].kept += kept;
       counts[kindKey].replaced += replaced;
       counts[kindKey].added += added;
+    }
+    // The coverage verdict (score / covered / gaps / strengths) describes the
+    // bucket's TEXT. When this merge changed that text, the old verdict is stale:
+    // take the incoming import's verdict, or clear it ("not assessed") when the
+    // import carries none. Previously a re-import replaced the narrative but kept
+    // the first import's verdict — e.g. Guttman 17.a stayed red with "cuts off
+    // mid-sentence" after the corrected re-import (2026-12-01).
+    if (bucketChanged) {
+      for (const key of Object.keys(existing)) {
+        if (key.startsWith('coverage')) delete (existing as any)[key];
+      }
+      for (const [key, val] of Object.entries(incomingBucket as any)) {
+        if (key.startsWith('coverage') && val !== undefined) (existing as any)[key] = val;
+      }
     }
     state.buckets[specKey] = existing;
   }
