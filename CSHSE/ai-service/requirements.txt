@@ -27,6 +27,3 @@ python-pptx==1.0.2
 pymupdf==1.24.14
 pytesseract==0.3.13
 Pillow==11.0.0
-# PDF self-studies are converted to DOCX (paragraphs + tables) so they get the
-# same template / self-study parsing as a Word upload. Uses PyMuPDF (above).
-pdf2docx==0.5.8
