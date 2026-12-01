@@ -591,6 +591,7 @@ def _decompose_response_table(table, state: dict) -> list[tuple] | None:
     rows = list(table.rows)
     if not rows:
         return None
+    prev_std = state.get("last_std")
 
     # Header rows (true "Standard N:" roots — never inline course citations).
     header_at: dict[int, tuple[str, str]] = {}
@@ -618,6 +619,21 @@ def _decompose_response_table(table, state: dict) -> list[tuple] | None:
     if first_header is None or has_lettered_pre_rows:
         if first_letter is None:
             if first_header is None:
+                # A letterless FRAGMENT of the spec still open from the previous
+                # table (a PDF page break split the answer: "…shared with
+                # students in their pre-" | "advising session…"). Only when every
+                # row's marker cell is empty and nothing came between the tables.
+                if state.get("last_letter") and state.get("last_std") and all(
+                    not _marker_text(r).strip() and len(r.cells) > 1 for r in rows
+                ):
+                    std = str(state["last_std"])
+                    state["seen_standard"] = True
+                    blocks: list[tuple] = []
+                    for r in rows:
+                        for q in _content_cell(r).paragraphs:
+                            if (q.text or "").strip() and not _RESP_STANDALONE_RE.match(q.text or ""):
+                                blocks.append(_para_body_block(q))
+                    return blocks
                 return None  # not a spec/standard table
             std = header_at[first_header][0]
         else:
@@ -654,7 +670,12 @@ def _decompose_response_table(table, state: dict) -> list[tuple] | None:
         return len(seen)
 
     blocks: list[tuple] = []
-    cur_letter = None
+    # A headerless table that CONTINUES the current Standard (a table split
+    # across a page — common in PDF exports) resumes the spec it left off on:
+    # its leading letterless rows ("Response: …" carried onto the next page)
+    # belong to that spec. Starting from None silently dropped them (Guttman
+    # 13.b, 18.c, 20.h, 2026-12-01).
+    cur_letter = state.get("last_letter") if (first_header is None and prev_std and std == prev_std) else None
     for ri, r in enumerate(rows):
         if ri in header_at:
             hstd, htext = header_at[ri]
@@ -731,6 +752,7 @@ def _decompose_response_table(table, state: dict) -> list[tuple] | None:
                     blk = ("p", f"{c0} {blk[1]}".strip(), f"<p>{_esc(c0)} </p>{blk[2]}", blk[3])
                 blocks.append(blk)
 
+    state["last_letter"] = cur_letter
     return blocks
 
 
@@ -874,11 +896,16 @@ def _iter_block_items(doc):
                 last_text = _ptext
             if is_curriculum_matrix_text_block(_ptext):
                 continue  # the matrix's title / coding key — not self-study content
+            if _ptext:
+                # Real text between two tables closes the open spec: a later
+                # letterless table is then NOT a continuation of it.
+                state["last_letter"] = None
             # A paragraph "Standard N:" heading (paragraph template) also marks
             # that we've entered the standards region — so later evidence tables
             # aren't mistaken for front matter.
             if _STD_HEADER_CELL_RE.match((para.text or "").strip()):
                 state["seen_standard"] = True
+                state["last_letter"] = None  # a new Standard: nothing to continue
             # CR-062 — flag list-item paragraphs (Word numbering) so the body
             # walk can keep them as <li> inside a <ul> instead of flattening
             # every list bullet into its own <p> (Monica: "this should be in a
