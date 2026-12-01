@@ -925,3 +925,68 @@ describe('mergeImportIntoReviewState — document re-read replaces prior parse',
     expect(state.buckets['4.a'].narratives).toHaveLength(1);
   });
 });
+
+// --- coverage verdict follows the text (Guttman re-import, 2026-12-01) -------
+
+function bucketWithCoverage(specKey: string, narratives: any[], cov: { score: number | null; covered: boolean | null; gaps: string[] }) {
+  const b = makeBucket(specKey, narratives);
+  Object.assign(b[specKey], { coverageScore: cov.score, coverageCovered: cov.covered, coverageGaps: cov.gaps, coverageStrengths: [] });
+  return b;
+}
+
+describe('mergeImportIntoReviewState — coverage verdict follows the text', () => {
+  it('a re-import that replaces the narrative takes the NEW coverage verdict', () => {
+    const state = buildEmptyReviewState();
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-1',
+      buckets: bucketWithCoverage('17.a', [{ sectionId: 'old', snippet: 'cut off in the weekly' }], { score: 0.25, covered: false, gaps: ['cuts off mid-sentence'] }),
+    }));
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-2', reimport: true,
+      buckets: bucketWithCoverage('17.a', [{ sectionId: 'new', snippet: 'complete answer.' }], { score: 0.9, covered: true, gaps: [] }),
+    }));
+    const b = state.buckets['17.a'];
+    expect(b.narratives[0].snippet).toBe('complete answer.');
+    expect(b.coverageScore).toBe(0.9);
+    expect(b.coverageCovered).toBe(true);
+    expect(b.coverageGaps).toEqual([]);
+  });
+
+  it('a changed bucket whose import has NO verdict is cleared to "not assessed", never left stale', () => {
+    const state = buildEmptyReviewState();
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-1',
+      buckets: bucketWithCoverage('17.a', [{ sectionId: 'old', snippet: 'old' }], { score: 0.25, covered: false, gaps: ['stale gap'] }),
+    }));
+    const incoming = makeBucket('17.a', [{ sectionId: 'new', snippet: 'new' }]);
+    for (const k of ['coverageScore', 'coverageCovered', 'coverageGaps', 'coverageStrengths']) delete (incoming['17.a'] as any)[k];
+    mergeImportIntoReviewState(state, makeInputs({ importId: 'import-2', reimport: true, buckets: incoming }));
+    const b: any = state.buckets['17.a'];
+    expect(b.coverageScore).toBeUndefined();
+    expect(b.coverageGaps).toBeUndefined();
+  });
+
+  it('NEGATIVE: an idempotent re-run that changes nothing keeps the existing verdict', () => {
+    const state = buildEmptyReviewState();
+    const first = bucketWithCoverage('1.a', [{ sectionId: 's1', snippet: 'answer' }], { score: 0.8, covered: true, gaps: [] });
+    mergeImportIntoReviewState(state, makeInputs({ importId: 'import-1', buckets: first }));
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-1',
+      buckets: bucketWithCoverage('1.a', [{ sectionId: 's1', snippet: 'answer' }], { score: 0.1, covered: false, gaps: ['x'] }),
+    }));
+    expect(state.buckets['1.a'].coverageScore).toBe(0.8);
+  });
+
+  it('NEGATIVE: an untouched spec keeps its verdict when a different spec is re-imported', () => {
+    const state = buildEmptyReviewState();
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-1', sourceFilename: 'other.pdf', sourceContentHash: 'h-other',
+      buckets: bucketWithCoverage('5.a', [{ sectionId: 'keep', snippet: 'other doc' }], { score: 0.7, covered: true, gaps: [] }),
+    }));
+    mergeImportIntoReviewState(state, makeInputs({
+      importId: 'import-2', reimport: true,
+      buckets: bucketWithCoverage('17.a', [{ sectionId: 'n', snippet: 'x' }], { score: 0.9, covered: true, gaps: [] }),
+    }));
+    expect(state.buckets['5.a'].coverageScore).toBe(0.7);
+  });
+});
