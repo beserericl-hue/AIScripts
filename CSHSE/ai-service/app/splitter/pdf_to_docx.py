@@ -280,7 +280,16 @@ def _build_docx_from_text(doc, docx_path: Path) -> tuple[int, int, int, int]:
         # objects read the page's live text page).
         tables: list[tuple] = []
         try:
-            for t in page.find_tables().tables:
+            found = page.find_tables().tables
+            rects = [fitz.Rect(t.bbox) for t in found]
+            for ti, t in enumerate(found):
+                # A table NESTED inside another (Guttman 7.b's staff roster inside
+                # the spec table) is already part of the outer cell's text —
+                # emitting it again duplicated it and made it the "last
+                # paragraph" a next-page continuation was glued onto.
+                r = rects[ti]
+                if any(oi != ti and rects[oi].contains(r) and rects[oi] != r for oi in range(len(rects))):
+                    continue
                 rows = _table_rows(t, d)
                 if rows and max(len(r) for r in rows) >= 2:
                     tables.append((fitz.Rect(t.bbox), rows))
