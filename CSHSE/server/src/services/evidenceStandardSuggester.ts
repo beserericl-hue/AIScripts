@@ -259,7 +259,7 @@ export function appendixCitationRoute(
   if (!pick) {
     // Rank ONLY the citing answers by the file's words (name ×2, text ×1),
     // IDF-weighted across them — the shared "See Appendix …" boilerplate
-    // weighs nothing, the topic words decide. A clear winner only.
+    // weighs nothing, the topic words decide.
     const pool = narratives.filter((n) => n.specCode && citing.has(`${n.standardCode}.${n.specCode}`));
     const sets = pool.map((n) => new Set(tokenize(n.content)));
     const df = new Map<string, number>();
@@ -275,7 +275,9 @@ export function appendixCitationRoute(
         return { n, s };
       })
       .sort((x, y) => y.s - x.s);
-    if (scored[0] && scored[0].s > 0.5 && scored[0].s > (scored[1]?.s || 0) * 1.15) {
+    // The appendix already decides the file is filed; content only chooses
+    // WHICH citing answer — the best match wins even when it is close.
+    if (scored[0] && scored[0].s > 0.5) {
       pick = { std: String(scored[0].n.standardCode), spec: String(scored[0].n.specCode), why: 'its content matches that answer best' };
     }
   }

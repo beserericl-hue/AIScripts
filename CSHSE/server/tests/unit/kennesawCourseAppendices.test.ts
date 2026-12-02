@@ -65,6 +65,17 @@ describe('course appendices cited by many answers (POSITIVE)', () => {
     expect(r!.rationale).toMatch(/Appendix XII \(HS 2200 Fundamentals of Nonprofits\) is cited in 2 answers/);
   });
 
+  it('a close content match still beats "the answer that cites it most"', () => {
+    const many: NarrativeTuple[] = [
+      { standardCode: '12', specCode: 'b', content: 'See Appendix XXIII HS 4950 Advanced Internship Course: etc. See Appendix XXIII again. Appendix XXIII. Groups.' },
+      { standardCode: '20', specCode: 'c', content: 'See Appendix XXIII HS 4950 Advanced Internship Course. Self-care, compassion fatigue and burnout are discussed in seminar.' },
+      { standardCode: '20', specCode: 'd', content: 'See Appendix XXIII HS 4950 Advanced Internship Course. Self-care strategies and a self-care plan; burnout prevention.' },
+    ];
+    const r = appendixCitationRoute({ filename: 'APPENDIX XXIII Sample PPT Trauma Work and Self-Care.docx', text: 'Self-care strategies for helpers: compassion fatigue, burnout. Each intern writes a self-care plan.' }, many);
+    expect(['20.c', '20.d']).toContain(`${r!.standardCode}.${r!.specCode}`);
+    expect(r!.rationale).toMatch(/content matches that answer best/);
+  });
+
   it('an earlier AI choice that is one of the citing answers wins', () => {
     const r = appendixCitationRoute({ filename: 'APPENDIX XII Jeopardy Review.pptx', text: '' }, narratives, { standardCode: '12', specCode: 'b' });
     expect(`${r!.standardCode}.${r!.specCode}`).toBe('12.b');

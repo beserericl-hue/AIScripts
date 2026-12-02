@@ -81,6 +81,38 @@ describe('POST /review/save-state', () => {
     expect(state.itemSources.n1).toBeTruthy();
   });
 
+  it('Kennesaw 2026-12-02: a stale browser copy never overwrites the server\'s coverage verdict (POSITIVE + NEGATIVE)', async () => {
+    const { user: pc } = await createUser({ role: 'program_coordinator' });
+    const sub = await seed(pc._id);
+    // The coverage reviewer (server) wrote a fresh verdict after the tab loaded.
+    const st = (await Submission.findById(sub._id).lean()) as any;
+    st.aiReviewState.buckets['2.a'] = { ...st.aiReviewState.buckets['2.a'], coverageScore: 0.9, coverageCovered: true, coverageGaps: [], coverageStrengths: ['syllabus credited'] };
+    await Submission.updateOne({ _id: sub._id }, { $set: { aiReviewState: st.aiReviewState } });
+    // The browser autosaves its STALE copy (old red verdict) with an edited item.
+    const stale = {
+      '2.a': {
+        standardCode: '2', specCode: 'a', standardTitle: '', specPrompt: '',
+        narratives: [{ sectionId: 'n1', heading: 'h', snippet: 'edited', htmlSnippet: '<p>edited</p>', wordCount: 1, confidence: 0.9, acceptState: 'pending', rationale: '' }],
+        evidenceText: [], evidenceFiles: [],
+        coverageScore: 0.35, coverageCovered: false, coverageGaps: ['No syllabus provided'], coverageStrengths: [],
+      },
+      // A bucket the server does not have yet keeps what the browser sent.
+      '2.b': { standardCode: '2', specCode: 'b', standardTitle: '', specPrompt: '', narratives: [], evidenceText: [], evidenceFiles: [], coverageScore: null, coverageCovered: null, coverageGaps: [], coverageStrengths: [] },
+    };
+    const res = await request(app)
+      .post(`/api/submissions/${sub._id}/review/save-state`)
+      .set('Authorization', `Bearer ${signTokenFor(pc as any)}`)
+      .send({ buckets: stale });
+    expect(res.status).toBe(200);
+    const after = ((await Submission.findById(sub._id).lean()) as any).aiReviewState.buckets;
+    expect(after['2.a'].narratives[0].snippet).toBe('edited'); // the edit is saved
+    expect(after['2.a'].coverageScore).toBe(0.9); // the verdict is the server's
+    expect(after['2.a'].coverageCovered).toBe(true);
+    expect(after['2.a'].coverageGaps).toEqual([]);
+    expect(after['2.a'].coverageStrengths).toEqual(['syllabus credited']);
+    expect(after['2.b']).toBeTruthy();
+  });
+
   it('rejects an empty body', async () => {
     const { user: pc } = await createUser({ role: 'program_coordinator' });
     const sub = await seed(pc._id);
