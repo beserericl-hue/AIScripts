@@ -170,6 +170,8 @@ import {
   reconcileSpecLevel,
   suggestStandardForEvidence,
   aiPlaceUnassignedEvidence,
+  routeAppendixFiles,
+  fetchLinkedPages,
   fillMissingEvidenceText,
   acceptAiPlacements,
   indexEvidenceAll,
@@ -223,6 +225,8 @@ router.post('/:submissionId/review/reconcile-spec-level', submissionLockout, rec
 router.post('/:submissionId/evidence/:evidenceId/suggest-standard', suggestStandardForEvidence);
 // AI cross-reference placement of unassigned library files (tentative) + accept.
 router.post('/:submissionId/evidence/ai-place-unassigned', submissionLockout, aiPlaceUnassignedEvidence);
+router.post('/:submissionId/evidence/route-appendix-files', submissionLockout, routeAppendixFiles);
+router.post('/:submissionId/evidence/fetch-linked-pages', submissionLockout, fetchLinkedPages);
 router.post('/:submissionId/evidence/accept-ai-placements', submissionLockout, acceptAiPlacements);
 // Re-read (with OCR) library files that have no extracted text — screenshots, scans, timed-out extractions.
 router.post('/:submissionId/evidence/fill-missing-text', submissionLockout, fillMissingEvidenceText);

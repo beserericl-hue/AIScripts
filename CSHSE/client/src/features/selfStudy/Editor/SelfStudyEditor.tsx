@@ -48,6 +48,8 @@ import { LeadReaderReportPage } from '../LeadReaderReport/LeadReaderReportPage';
 import { CommentSidebar } from '../../comments';
 import { DocumentViewer, SectionTagger, TaggedSectionsList, SubExtractionViewerModal, type SectionMetadata, type TaggedSection, type SelectionData, type SavedSectionInfo } from './components';
 import { Wizard as AIImportWizard } from './AIImport';
+import { PendingIntroBanner } from './PendingIntroBanner';
+import { INTRO_DOC_KEY } from './AIImport/review/SpecRail';
 import { useAIImportStore } from '../../../store/aiImportStore';
 import { useAuthStore } from '../../../store/authStore';
 import { PhaseIndicator } from './PhaseIndicator';
@@ -304,7 +306,7 @@ function AIImportTabButton({
   } else if (tagCount > 0) {
     badge = { text: `${tagCount} tag${tagCount === 1 ? '' : 's'}`, cls: 'bg-amber-100 text-amber-800' };
   } else if (placeholderCount > 0) {
-    badge = { text: `${placeholderCount} unwritten`, cls: 'bg-yellow-100 text-yellow-800' };
+    badge = { text: `${placeholderCount} unanswered`, cls: 'bg-yellow-100 text-yellow-800' };
   }
 
   // A non-impersonating superuser cannot import (they must impersonate a PC —
@@ -3169,9 +3171,18 @@ export function SelfStudyEditor({ submissionId, userRole = 'program_coordinator'
                 </h2>
                 <p className="mb-4 text-sm text-gray-500" data-testid="doc-intro-help">
                   {isProgramCoordinator
-                    ? 'The opening narrative of your self-study — mission, program description, and terms. Content imported via the Drafts pipeline lands here; edit it freely before submitting.'
+                    ? 'The opening narrative of your self-study — mission, program description, and terms. Imported introduction text appears here once it is approved in Review; edit it freely before submitting.'
                     : "The program's opening narrative — its mission, program description, and terms, as submitted."}
                 </p>
+                {isProgramCoordinator && !isEditingDisabled && (
+                  <PendingIntroBanner
+                    hasIntroduction={!!String((submission as any)?.documentIntroduction || '').replace(/<[^>]+>/g, '').trim()}
+                    onOpenReview={() => {
+                      useAIImportStore.getState().selectSpec(INTRO_DOC_KEY);
+                      setActiveView('review-surface');
+                    }}
+                  />
+                )}
                 <IntroductionEditor
                   key={`doc-intro-view-${editorRefreshKey}`}
                   submissionId={submissionId}

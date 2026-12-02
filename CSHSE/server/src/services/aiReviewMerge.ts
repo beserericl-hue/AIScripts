@@ -212,6 +212,15 @@ export function mergeImportIntoReviewState(
       const intro = (state.introductions as any)[key];
       if (intro && Array.isArray(intro.items)) intro.items = intro.items.filter(keepItem);
     }
+    // "Unwritten" prompts belong to the document that was read: the new parse
+    // brings its own list. Placeholders carry no sectionId and their source is
+    // lost on autosave, so without this every re-import ADDED its list (Kennesaw:
+    // 10 versions → "Unwritten 175" for a document with 38).
+    if (Array.isArray(state.placeholderSections)) {
+      const before = state.placeholderSections.length;
+      state.placeholderSections = state.placeholderSections.filter((p: any) => p && p.sourceImportId && keepIds.has(p.sourceImportId));
+      counts.placeholders.replaced += before - state.placeholderSections.length;
+    }
   }
 
   // --- buckets (narratives + evidenceText + evidenceFiles per spec) ---
@@ -398,8 +407,11 @@ export function mergeImportIntoReviewState(
     (p: any) => p.sectionId || `${p.paragraphIndex ?? 0}:${p.heading ?? ''}`,
     (p: any) => p.sectionId || `${p.paragraphIndex ?? 0}:${p.heading ?? ''}`
   );
-  state.placeholderSections = phCounts.merged;
-  counts.placeholders = phCounts.counts;
+  // Prompts the document DOES answer (a numbered spec heading whose spec has
+  // an answer, a parent heading answered in parts, a section title) are not
+  // "unwritten".
+  state.placeholderSections = pruneAnsweredPlaceholders(phCounts.merged, state);
+  counts.placeholders = { ...phCounts.counts, replaced: phCounts.counts.replaced + counts.placeholders.replaced };
 
   if (inputs.coverageReport && typeof inputs.coverageReport === 'object') {
     state.coverageReport = inputs.coverageReport;
@@ -493,3 +505,58 @@ export async function clearPreCR043State(
 
 /** Build an empty review state for first writes. */
 export { emptyState as buildEmptyReviewState };
+
+
+const PROMPT_VERB = /\b(describe|include|provide|explain|list|identify|demonstrate|specify|attach|submit|discuss|document|summari[sz]e|indicate|outline|state)\b/i;
+
+function normHeading(h: string): string {
+  return String(h || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Drop "unwritten" prompts the self-study actually answers, and duplicates:
+ *  • "Standard 15 a. …" / "13c. …" / spec-hinted prompts whose spec has an answer
+ *  • "Standard 9: …" standard titles when any of that standard is answered
+ *  • "2. Describe the institution." when it is answered in parts (2a., 2b. …)
+ *  • short section titles ("I. GENERAL PROGRAM CHARACTERISTICS",
+ *    "B. Field Experience") — headings, not prompts
+ * Pure; safe to run on every merge and on read.
+ */
+export function pruneAnsweredPlaceholders(placeholders: any[], state: Pick<IAIReviewState, 'buckets' | 'introductions'>): any[] {
+  const answered = new Set<string>();
+  const answeredStd = new Set<string>();
+  for (const [key, b] of Object.entries(state.buckets || {})) {
+    const has = ((b as any)?.narratives || []).length || ((b as any)?.evidenceText || []).length;
+    if (!has) continue;
+    const std = String((b as any)?.standardCode || key.split('.')[0]);
+    const spec = String((b as any)?.specCode || key.split('.')[1] || '').toLowerCase();
+    answered.add(`${std}.${spec}`);
+    answeredStd.add(std);
+  }
+  const introHeads: string[] = [];
+  for (const ib of Object.values(state.introductions || {}) as any[]) {
+    for (const it of ib?.items || []) if (it?.heading) introHeads.push(normHeading(it.heading));
+  }
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const p of placeholders || []) {
+    if (!p) continue;
+    const h = String(p.heading || '').replace(/\u00a0/g, ' ').trim();
+    const nh = normHeading(h);
+    if (!nh || seen.has(nh)) continue;
+    const std = p.standardHint != null ? String(p.standardHint) : '';
+    const spec = p.specHint != null ? String(p.specHint).toLowerCase() : '';
+    if (std && spec && answered.has(`${std}.${spec}`)) continue;
+    const m = h.match(/^(?:standard\s*)?(\d{1,2})\s*\.?\s*([a-j])\b/i);
+    if (m && answered.has(`${m[1]}.${m[2].toLowerCase()}`)) continue;
+    const root = h.match(/^standard\s+(\d{1,2})\s*:/i);
+    if ((root && answeredStd.has(root[1])) || (std && !spec && answeredStd.has(std) && /^standard\s+\d/i.test(h))) continue;
+    const num = h.match(/^(\d{1,2})\.\s/);
+    if (num && introHeads.some((ih) => new RegExp(`^${num[1]}\\s*[a-z]\\b`).test(ih))) continue;
+    const words = h.split(/\s+/).length;
+    if (/^([ivx]+|[a-j])\.\s/i.test(h) && words <= 12 && !PROMPT_VERB.test(h)) continue;
+    seen.add(nh);
+    out.push(p);
+  }
+  return out;
+}

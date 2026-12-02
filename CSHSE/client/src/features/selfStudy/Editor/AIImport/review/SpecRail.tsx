@@ -626,6 +626,8 @@ export function SpecRail({
               role="tab"
               aria-selected={selectedKey === UNWRITTEN_KEY}
               onClick={() => onSelect(UNWRITTEN_KEY)}
+              title="Prompts from the self-study template that your document leaves without an answer. Click to see them; answer them in your document (and re-import) or in the editor."
+              data-testid="rail-unanswered-prompts"
               className={`mt-1 flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm ${
                 selectedKey === UNWRITTEN_KEY
                   ? 'bg-cshse-100 text-cshse-800 ring-1 ring-cshse-500'
@@ -634,7 +636,7 @@ export function SpecRail({
             >
               <span className="flex items-center gap-1.5">
                 <FileText className="h-3.5 w-3.5 text-gray-500" aria-hidden />
-                <span>Unwritten</span>
+                <span>Unanswered prompts</span>
               </span>
               <span className="rounded bg-gray-200 px-1.5 text-xs text-gray-700">{placeholders.length}</span>
             </button>
