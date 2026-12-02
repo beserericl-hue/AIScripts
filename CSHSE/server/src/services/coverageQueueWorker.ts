@@ -12,6 +12,7 @@ import { assessCoverageForKeys } from '../controllers/aiReviewController';
 
 const TICK_MS = 4000;
 const BATCH = 5; // specs assessed per tick (one reviewCoverage call)
+const MAX_ATTEMPTS = 3; // a batch the AI service fails on is retried, then dropped
 
 let _ticking = false;
 let _timer: ReturnType<typeof setInterval> | null = null;
@@ -22,23 +23,41 @@ export async function processCoverageQueueTick(): Promise<void> {
   try {
     const sub: any = await Submission.findOne({
       coverageQueue: { $exists: true, $not: { $size: 0 } },
-    }).select('_id coverageQueue');
+    }).select('_id coverageQueue coverageQueueAttempts');
     if (!sub) return;
     const queue: string[] = Array.isArray(sub.coverageQueue) ? sub.coverageQueue : [];
     if (queue.length === 0) return;
     const batch = queue.slice(0, BATCH);
 
+    let failed = false;
     try {
       await assessCoverageForKeys(String(sub._id), batch);
-    } catch (e) {
-      console.warn('[coverageQueueWorker] batch failed (non-fatal):', e);
+    } catch (e: any) {
+      failed = true;
+      console.warn('[coverageQueueWorker] batch failed:', e?.message || e);
     }
 
-    // Remove the processed batch even if a spec failed, so the queue drains.
+    // Remove the processed batch. A FAILED batch (the AI service timed out —
+    // e.g. busy indexing a large upload) goes to the back of the queue for up
+    // to MAX_ATTEMPTS tries instead of being dropped: dropped specs stayed
+    // "not assessed"/stale with no sign anything went wrong.
+    const attempts = (sub.coverageQueueAttempts && typeof sub.coverageQueueAttempts === 'object') ? sub.coverageQueueAttempts : {};
+    const ak = (k: string) => k.replace(/\./g, '_'); // spec keys ("20.d") can't be Mongo field names
+    const retry = failed ? batch.filter((k) => (attempts[ak(k)] || 0) + 1 < MAX_ATTEMPTS) : [];
+    const nextAttempts: Record<string, number> = { ...attempts };
+    for (const k of batch) {
+      if (failed && retry.includes(k)) nextAttempts[ak(k)] = (attempts[ak(k)] || 0) + 1;
+      else delete nextAttempts[ak(k)];
+    }
     await Submission.updateOne(
       { _id: sub._id },
-      { $pull: { coverageQueue: { $in: batch } } }
+      { $pull: { coverageQueue: { $in: batch } }, $set: { coverageQueueAttempts: nextAttempts } }
     );
+    if (retry.length) {
+      await Submission.updateOne({ _id: sub._id }, { $push: { coverageQueue: { $each: retry } } });
+    } else if (failed) {
+      console.warn('[coverageQueueWorker] giving up after', MAX_ATTEMPTS, 'attempts:', batch.join(', '));
+    }
     const after: any = await Submission.findById(sub._id).select('coverageQueue');
     if (after && (after.coverageQueue || []).length === 0) {
       await Submission.updateOne(

@@ -2389,7 +2389,10 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
     specs: specs.map((s) => ({ standardCode: s.standardCode, specCode: s.specCode, narrativeText: s.narrativeText, ...(s.narrativeHtml ? { narrativeHtml: s.narrativeHtml } : {}), evidence: s.evidence })),
     libraryFileNames,
   });
-  if (error && results.length === 0) return 0;
+  if (error && results.length === 0) {
+    // Surface it — the worker retries the batch instead of dropping it silently.
+    throw new Error(`coverage reviewer failed for ${keys.join(', ')}: ${error}`);
+  }
   const byKey = new Map(results.map((r) => [`${r.standardCode}.${r.specCode}`, r]));
   // The review took a while — write the verdicts into the CURRENT state, not
   // the snapshot read at the start, so edits saved meanwhile are kept.
