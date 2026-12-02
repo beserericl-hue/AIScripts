@@ -485,6 +485,8 @@ export async function setEvidenceDocReferences(req: AuthenticatedRequest, res: R
  * itemSources are owned by their dedicated endpoints and left
  * untouched.
  */
+const COVERAGE_FIELDS = ['coverageScore', 'coverageCovered', 'coverageGaps', 'coverageStrengths'] as const;
+
 const SAVEABLE_FIELDS = [
   'buckets',
   'tags',
@@ -606,6 +608,21 @@ export async function saveReviewState(req: AuthenticatedRequest, res: Response):
   // one goes through /evidence-doc-references).
   if (Array.isArray(body.evidenceDocs) && Array.isArray(state.evidenceDocs)) {
     body.evidenceDocs = mergeBulkEvidenceDocs(state.evidenceDocs, body.evidenceDocs);
+  }
+
+  // Coverage verdicts are SERVER-owned (only the coverage reviewer writes them;
+  // the browser never computes one). A Review tab loaded before a coverage run
+  // autosaves its stale copy of every bucket — that used to put back the old
+  // verdict (or wipe the new one): Kennesaw 20.d "still red" after a re-check.
+  if (body.buckets && typeof body.buckets === 'object' && state.buckets && typeof state.buckets === 'object') {
+    for (const [k, b] of Object.entries(body.buckets as Record<string, any>)) {
+      const srv = (state.buckets as any)[k];
+      if (!srv || !b || typeof b !== 'object') continue;
+      for (const f of COVERAGE_FIELDS) {
+        if (srv[f] === undefined) delete b[f];
+        else b[f] = srv[f];
+      }
+    }
   }
 
   let touched = 0;
@@ -2338,11 +2355,16 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
   });
   if (error && results.length === 0) return 0;
   const byKey = new Map(results.map((r) => [`${r.standardCode}.${r.specCode}`, r]));
+  // The review took a while — write the verdicts into the CURRENT state, not
+  // the snapshot read at the start, so edits saved meanwhile are kept.
+  const fresh: any = await Submission.findById(submissionId).select('aiReviewState');
+  const target = fresh?.aiReviewState?.buckets ? fresh.aiReviewState : state;
   let assessed = 0;
   for (const s of specs) {
     const r = byKey.get(`${s.standardCode}.${s.specCode}`);
     if (!r) continue;
-    const b = state.buckets[s._key] as any;
+    const b = target.buckets[s._key] as any;
+    if (!b) continue;
     b.coverageScore = r.coverageScore;
     b.coverageCovered = r.coverageCovered;
     b.coverageGaps = r.coverageGaps || [];
@@ -2350,7 +2372,7 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
     assessed += 1;
   }
   (submission as any).markModified('aiReviewState');
-  await persistAiReviewState(submission, state);
+  await persistAiReviewState(submission, target);
   return assessed;
 }
 
