@@ -26,6 +26,8 @@ export interface LinkedPagesResult {
   links: number;
   read: number;
   failed: Array<{ url: string; label: string; error: string }>;
+  /** Pages new or changed since the last read (queued for library indexing). */
+  indexQueued?: number;
 }
 
 function sourceText(ev: any): string {
@@ -45,7 +47,7 @@ export function isLinkListEvidence(ev: any): boolean {
 
 export async function fetchLinkedPagesForEvidence(
   ev: any,
-  opts: { concurrency?: number; fetchFn?: typeof fetchLinkedPageText } = {}
+  opts: { concurrency?: number; fetchFn?: typeof fetchLinkedPageText; skipIndex?: boolean } = {}
 ): Promise<LinkedPagesResult> {
   const fetchFn = opts.fetchFn || fetchLinkedPageText;
   const name = evidenceName(ev);
@@ -87,21 +89,43 @@ export async function fetchLinkedPagesForEvidence(
         ...(body ? { extractedText: body.slice(0, 6000), 'metadata.description': body.slice(0, 60000) } : {}),
         'metadata.linkedFrom': { evidenceId: String(ev._id), fileName: name, label: ref.label, error: page.error || null, fetchedAt: new Date() },
       };
+      const key = { submissionId: ev.submissionId, tags: fromTag, 'url.href': ref.url };
+      const prior: any = await SupportingEvidence.findOne(key).select('metadata.description').lean();
+      const unchanged = !!body && String(prior?.metadata?.description || '') === body.slice(0, 60000);
       const saved: any = await SupportingEvidence.findOneAndUpdate(
-        { submissionId: ev.submissionId, tags: fromTag, 'url.href': ref.url },
+        key,
         {
           $set: set,
           $setOnInsert: { versionNumber: 1, linkedNarratives: [], tags: ['ai-import', LINKED_PAGE_TAG, fromTag] },
         },
         { upsert: true, new: true }
       );
-      if (body && saved) {
-        // Index the FULL page text (the row keeps a 6k excerpt) for retrieval.
+      // Index for library search — only new/changed pages, later, two at a time
+      // (37 syllabi indexed at once starved the coverage reviewer on dev).
+      if (body && saved && !unchanged) {
         const plain = typeof saved.toObject === 'function' ? saved.toObject() : saved;
-        void indexEvidenceFile(String(ev.institutionId), String(ev.submissionId), { ...plain, extractedText: body.slice(0, 60000) }).catch(() => undefined);
+        toIndex.push({ ...plain, extractedText: body.slice(0, INDEX_CHARS) });
       }
     }
   };
+  const toIndex: any[] = [];
   await Promise.all(Array.from({ length: Math.min(opts.concurrency || 4, refs.length) }, () => worker()));
+  result.indexQueued = toIndex.length;
+  if (toIndex.length && !opts.skipIndex) void indexInBackground(String(ev.institutionId), String(ev.submissionId), toIndex);
   return result;
+}
+
+const INDEX_CHARS = 30_000;
+
+/** Index pages a couple at a time, in the background (never blocks a request). */
+async function indexInBackground(institutionId: string, submissionId: string, rows: any[], concurrency = 2): Promise<void> {
+  let next = 0;
+  const run = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= rows.length) return;
+      await indexEvidenceFile(institutionId, submissionId, rows[i]).catch((e) => console.warn('[linked-pages] index failed:', e?.message || e));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, () => run()));
 }

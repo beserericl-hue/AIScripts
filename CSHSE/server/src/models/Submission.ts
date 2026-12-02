@@ -207,6 +207,8 @@ export interface ISubmission extends Document {
   coverageQueueTotal?: number;
   coverageQueueStartedAt?: Date;
   coverageQueueDoneAt?: Date;
+  /** Failed attempts per queued spec key (retried up to 3 times). */
+  coverageQueueAttempts?: Record<string, number>;
 
   // Reader lock
   readerLock: IReaderLock;
@@ -381,6 +383,7 @@ const SubmissionSchema = new Schema<ISubmission>({
   coverageQueueTotal: { type: Number, default: undefined },
   coverageQueueStartedAt: { type: Date, default: undefined },
   coverageQueueDoneAt: { type: Date, default: undefined },
+  coverageQueueAttempts: { type: Schema.Types.Mixed, default: undefined },
   documents: [DocumentRefSchema],
   decision: DecisionSchema,
   assignedReaders: [{
