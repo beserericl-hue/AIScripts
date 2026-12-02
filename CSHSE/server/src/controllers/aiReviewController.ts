@@ -24,13 +24,15 @@ import { Submission } from '../models/Submission';
 import { SupportingEvidence } from '../models/SupportingEvidence';
 import { SelfStudyImport } from '../models/SelfStudyImport';
 import { Assignment } from '../models/Assignment';
-import { buildEmptyReviewState } from '../services/aiReviewMerge';
+import { buildEmptyReviewState, pruneAnsweredPlaceholders } from '../services/aiReviewMerge';
 import { ValidationService } from '../services/validationService';
 import { applyAIImportCore } from './aiImportController';
 import { downloadFileAsBuffer, generateS3Key, uploadFile, isS3Configured } from '../services/s3Service';
 import { v4 as uuidv4 } from 'uuid';
 import { extractFileText, reviewCoverage, xrefPlacement } from '../services/cshseAiClient';
-import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStandardFromPath } from '../services/evidenceStandardSuggester';
+import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStandardFromPath, appendixFromName, appendixRoute, appendixCitationRoute, appendixCitations } from '../services/evidenceStandardSuggester';
+import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPagesResult, LINKED_PAGE_TAG } from '../services/linkedPageEvidence';
+import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
 import { indexEvidenceFile, indexAllForSubmission } from '../services/evidenceIndexer';
 import { signFileAccessToken } from '../services/fileAccessToken';
 import { fixUploadFilename } from '../middleware/utf8Upload';
@@ -198,6 +200,11 @@ export async function getReviewState(req: AuthenticatedRequest, res: Response): 
       buckets[key] = b;
     }
     outState = { ...(typeof readState.toObject === 'function' ? readState.toObject() : readState), buckets };
+    // "Unwritten" = prompts the document leaves unanswered — never the stacked
+    // lists of earlier imports or prompts answered elsewhere. Derived on read.
+    if (Array.isArray(outState.placeholderSections)) {
+      outState.placeholderSections = pruneAnsweredPlaceholders(outState.placeholderSections, outState);
+    }
   }
   res.json({
     submissionId: String(submission._id),
@@ -1963,6 +1970,9 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
       // Index the new file's content into the evidence vector DB (best-effort,
       // fire-and-forget so the upload response isn't blocked).
       void indexEvidenceFile(String(institutionId), String(submission._id), ev).catch(() => undefined);
+      // A "links" document (e.g. SYLLABI LINKS.docx): read the linked pages
+      // too, so the evaluator sees the syllabi, not just their URLs.
+      if (isLinkListEvidence(ev)) void fetchLinkedPagesForEvidence(ev).catch((e) => console.warn('[linked-pages]', e?.message || e));
 
       // Detect a syllabus by name so the rail groups it correctly.
       // …or by its delivered folder ("CSHSE EVIDENCE AND LINKS/Syllabi/…").
@@ -2206,14 +2216,21 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
   const programLevel = String(submission.programLevel || 'bachelors');
 
   const filesByKey = new Map<string, any[]>();
+  // EVERY current library file (filed or not) — an answer's cited appendix is
+  // read wherever its files are filed, and the reviewer's "documents in the
+  // library" list must include unassigned files too (it used to list only
+  // filed ones, so 180 unassigned appendix files read as "not provided").
+  let allLibFiles: any[] = [];
   try {
     const libFiles: any[] = await SupportingEvidence.find({
       submissionId: submission._id,
       isDeleted: { $ne: true },
-      standardCode: { $exists: true, $ne: null },
+      isCurrentVersion: { $ne: false },
     }).lean();
     // A curriculum matrix is never coverage evidence.
-    for (const f of withoutCurriculumMatrixDocuments(libFiles)) {
+    allLibFiles = withoutCurriculumMatrixDocuments(libFiles);
+    for (const f of allLibFiles) {
+      if (!f.standardCode) continue;
       const k = `${String(f.standardCode)}.${f.specCode ? String(f.specCode) : ''}`;
       if (!filesByKey.has(k)) filesByKey.set(k, []);
       filesByKey.get(k)!.push(f);
@@ -2239,6 +2256,15 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
       return '';
     }
   };
+
+  const citedCandidates: CitedCandidate[] = allLibFiles
+    .map((f: any) => ({
+      id: String(f._id),
+      name: fixLatin1Filename(f.file?.originalName || f.url?.title || f.description || ''),
+      text: String(f.metadata?.description || f.extractedText || ''),
+      isLinkedPage: (f.tags || []).includes(LINKED_PAGE_TAG),
+    }))
+    .filter((c) => c.text.trim() && appendixFromName(c.name));
 
   const specs: Array<{ standardCode: string; specCode: string; narrativeText: string; narrativeHtml?: string; evidence: any[]; _key: string }> = [];
   for (const key of keys) {
@@ -2284,15 +2310,25 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
       })
     );
     evidence.push(...assignedEvidence);
+    // Files of every appendix this answer cites (and the syllabi linked from a
+    // cited links document) — the best-matching passages, as a reader would.
+    const cited = selectCitedEvidence({
+      specPrompt: String(b.specPrompt || b.standardTitle || ''),
+      narrativeText,
+      candidates: citedCandidates,
+      excludeIds: new Set(assigned.map((f: any) => String(f._id))),
+      max: 8,
+    });
+    for (const c of cited) evidence.push({ heading: `${c.heading} (cited in this answer)`, snippet: c.snippet });
     specs.push({ standardCode: String(std), specCode: String(spec), narrativeText, narrativeHtml, evidence, _key: key });
   }
   if (specs.length === 0) return 0;
 
   const libraryFileNames = [...new Set(
-    ([] as any[]).concat(...Array.from(filesByKey.values()))
-      .map((f: any) => f.file?.originalName || f.title)
+    allLibFiles
+      .map((f: any) => f.file?.originalName || f.url?.title || f.title)
       .filter(Boolean)
-  )].slice(0, 200);
+  )].slice(0, 400);
   const { results, error } = await reviewCoverage({
     programLevel,
     institutionId: String(submission.institutionId),
@@ -2655,6 +2691,116 @@ export async function extractFileTextWithRetry(req: Parameters<typeof extractFil
   return r;
 }
 
+/**
+ * File every UNASSIGNED appendix-named library file ("APPENDIX XII …") with the
+ * specifications that cite that appendix in the self-study (Kennesaw
+ * 2026-12-02: 170 course-appendix files sat unassigned because their appendix
+ * is a course cited by ~25 answers, not one standard). Deterministic — the
+ * coordinator named the appendix and the self-study cites it — so the file is
+ * FILED, not just suggested. Files whose appendix no answer cites are left for
+ * the AI / coordinator. Updates the Review rail entry too.
+ */
+export async function routeUnassignedAppendixFiles(submission: any): Promise<{ routed: number; checked: number; files: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> }> {
+  const narratives = gatherNarrativeTuples(submission);
+  const evs: any[] = await SupportingEvidence.find({
+    submissionId: submission._id,
+    isDeleted: { $ne: true },
+    isCurrentVersion: { $ne: false },
+    $or: [{ standardCode: { $exists: false } }, { standardCode: null }, { standardCode: '' }],
+    ...notCurriculumMatrixFilter(),
+  });
+  const state = (submission as any).aiReviewState;
+  const docs: any[] = Array.isArray(state?.evidenceDocs) ? state.evidenceDocs : [];
+  const out: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> = [];
+  let checked = 0;
+  for (const ev of evs) {
+    const name = fixLatin1Filename(ev.file?.originalName || ev.url?.title || ev.description || '');
+    if (!appendixFromName(name)) continue;
+    checked += 1;
+    if (isCurriculumMatrixDocument(ev)) continue;
+    const d = docs.find((x) => String(x.fileId || '') === String(ev._id));
+    const prior = ev.metadata?.aiPlacement && ev.metadata.aiPlacement.kind !== 'working_file'
+      ? { standardCode: ev.metadata.aiPlacement.standardCode, specCode: ev.metadata.aiPlacement.specCode }
+      : d ? { standardCode: d.resolvedStd, specCode: d.resolvedSpec } : undefined;
+    const text = String(ev.metadata?.description || ev.extractedText || '');
+    // A standard-mapped appendix ("Appendix IV Standard IV") keeps its route;
+    // otherwise the citing specifications decide.
+    const r = appendixRoute({ filename: name, title: titleFromFilename(name), text }, narratives);
+    const cited = appendixCitationRoute({ filename: name, title: titleFromFilename(name), text }, narratives, prior);
+    const best = cited && r && (r as any).citedIn ? cited : r;
+    if (!best || best.confidence < 0.9) continue;
+    ev.standardCode = best.standardCode;
+    ev.specCode = best.specCode || undefined;
+    ev.tags = Array.from(new Set([...(ev.tags || []), 'appendix-routed']));
+    const meta = ev.metadata?.toObject ? ev.metadata.toObject() : ev.metadata || {};
+    ev.metadata = {
+      ...meta,
+      appendixRoute: {
+        appendix: (best as any).appendixLabel || appendixFromName(name)!.label,
+        standardCode: best.standardCode,
+        specCode: best.specCode,
+        citedIn: (best as any).citedIn || [],
+        course: (best as any).course,
+        at: new Date(),
+      },
+    };
+    ev.markModified('metadata');
+    await ev.save();
+    if (d) {
+      d.resolvedStd = best.standardCode;
+      d.resolvedSpec = best.specCode || undefined;
+      d.routing = { std: best.standardCode, spec: best.specCode || undefined, source: 'appendix' };
+      d.aiSuggestionRationale = best.rationale;
+      d.aiSuggestionConfidence = best.confidence;
+      d.aiTentative = false;
+      d.referencedBySpecs = [{ std: best.standardCode, spec: best.specCode || undefined }];
+    }
+    out.push({ id: String(ev._id), name, std: best.standardCode, spec: best.specCode, rationale: best.rationale });
+  }
+  if (out.length && state && docs.length) {
+    (submission as any).markModified('aiReviewState');
+    await persistAiReviewState(submission, state);
+  }
+  return { routed: out.length, checked, files: out };
+}
+
+/**
+ * POST /api/submissions/:submissionId/evidence/route-appendix-files
+ * Files unassigned "APPENDIX <n> …" files with the answers that cite them.
+ */
+export async function routeAppendixFiles(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const submission = await _loadOwnedSubmission(req, res);
+  if (!submission) return;
+  const r = await routeUnassignedAppendixFiles(submission);
+  res.json({ ok: true, ...r });
+}
+
+/**
+ * POST /api/submissions/:submissionId/evidence/fetch-linked-pages
+ * body { evidenceIds?: string[] }
+ * Reads the pages linked from every "links" document (or the given files) and
+ * keeps each as LINK evidence with its text (see linkedPageEvidence).
+ */
+export async function fetchLinkedPages(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const submission = await _loadOwnedSubmission(req, res);
+  if (!submission) return;
+  const { evidenceIds } = (req.body || {}) as { evidenceIds?: string[] };
+  const q: any = { submissionId: submission._id, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false }, evidenceType: { $ne: 'url' } };
+  if (Array.isArray(evidenceIds) && evidenceIds.length) q._id = { $in: evidenceIds.filter((x) => mongoose.Types.ObjectId.isValid(x)) };
+  const evs: any[] = await SupportingEvidence.find(q).lean();
+  // The same links document uploaded twice (same name) is read once.
+  const seenNames = new Set<string>();
+  const results: LinkedPagesResult[] = [];
+  for (const ev of evs.sort((a, b) => String(b._id).localeCompare(String(a._id)))) {
+    if (!isLinkListEvidence(ev)) continue;
+    const nm = evidenceName(ev).toLowerCase();
+    if (seenNames.has(nm)) continue;
+    seenNames.add(nm);
+    results.push(await fetchLinkedPagesForEvidence(ev));
+  }
+  res.json({ ok: true, documents: results.length, pagesRead: results.reduce((s, r) => s + r.read, 0), results });
+}
+
 const AI_PLACE_BATCH = 12; // keeps each call well under the prod proxy's 100s limit
 
 /**
@@ -2683,10 +2829,16 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
   };
   if (Array.isArray(evidenceIds) && evidenceIds.length) base._id = { $in: evidenceIds.filter((x) => mongoose.Types.ObjectId.isValid(x)) };
   if (!force) base['metadata.aiPlacement'] = { $exists: false };
+  // Appendix files the self-study itself cites are filed deterministically
+  // first — the AI only guesses for what is left.
+  const appendixRouted = (await routeUnassignedAppendixFiles(submission).catch((e) => {
+    console.warn('[ai-place] appendix routing failed:', e?.message || e);
+    return { routed: 0 };
+  })).routed;
   const todo: any[] = await SupportingEvidence.find(base).limit(AI_PLACE_BATCH);
   const remainingAfter = Math.max(0, (await SupportingEvidence.countDocuments(base)) - todo.length);
   if (!todo.length) {
-    res.json({ ok: true, processed: 0, remaining: 0, results: [] });
+    res.json({ ok: true, processed: 0, remaining: 0, results: [], appendixRouted });
     return;
   }
 
@@ -2767,7 +2919,7 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
     (submission as any).markModified('aiReviewState');
     await persistAiReviewState(submission, state);
   }
-  res.json({ ok: true, processed: todo.length, placed, workingFiles: working, lowConfidence: low, failed, remaining: remainingAfter,
+  res.json({ ok: true, processed: todo.length, placed, workingFiles: working, lowConfidence: low, failed, remaining: remainingAfter, appendixRouted,
     results: out.results.map((r) => ({ ...r })) });
 }
 

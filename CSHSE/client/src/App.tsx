@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
@@ -27,6 +27,7 @@ import { HintProvider } from './features/tour/HintProvider';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, needsImpersonationSelection, user } = useAuthStore();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -37,7 +38,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    // Come back to the page that was asked for (a bookmarked self-study link).
+    const here = `${location.pathname}${location.search}`;
+    const to = here && here !== '/' && !here.startsWith('/login') ? `/login?returnTo=${encodeURIComponent(here)}` : '/login';
+    return <Navigate to={to} replace />;
   }
 
   // If superuser needs to select impersonation mode, redirect to selector

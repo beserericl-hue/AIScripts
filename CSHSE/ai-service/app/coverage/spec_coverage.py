@@ -53,7 +53,11 @@ def _scrape_narrative_links(narrative_text: str, max_links: int = 4) -> list[tup
     return out
 
 DEFAULT_MODEL = "claude-haiku-4-5"
-CONTENT_CHAR_LIMIT = 8000  # cap total SUPPORTING-EVIDENCE content sent per spec to control cost
+# Cap on total SUPPORTING-EVIDENCE text per spec (cost control). Was 8k: with the
+# files of every appendix an answer cites (Kennesaw 20.d cites 8 course
+# appendices + the linked syllabi) 8k left ~500 chars per file — too little to see
+# the passage that matters. 20k ≈ 5k tokens on haiku.
+CONTENT_CHAR_LIMIT = 20000
 # The narrative is the institution's actual answer — the reviewer must read ALL
 # of it: self-studies often put the key data in the middle or at the end. A 3k/8k
 # cap made long answers look "cut off mid-sentence" (Kennesaw 7.c, 2026-11-17).
@@ -112,7 +116,7 @@ def _build_prompt(
         parts.append("=== SUPPORTING EVIDENCE ===")
         parts.append("(none provided)")
 
-    _lib = [n for n in (library_file_names or []) if n][:200]
+    _lib = [n for n in (library_file_names or []) if n][:400]
     if _lib:
         parts.append("")
         parts.append("=== DOCUMENTS AVAILABLE IN THIS SUBMISSION'S FILE LIBRARY ===")

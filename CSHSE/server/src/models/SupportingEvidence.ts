@@ -79,6 +79,10 @@ export interface ISupportingEvidence extends Document {
     /** Where the file sat in the coordinator's delivered folder tree
      *  ("CSHSE EVIDENCE AND LINKS/Standard 13/BG4BN2.pdf"). */
     sourcePath?: string;
+    /** Page read from a link inside another evidence document. */
+    linkedFrom?: { evidenceId: string; fileName: string; label: string; error: string | null; fetchedAt: Date };
+    /** Filed from the self-study's own appendix citations. */
+    appendixRoute?: { appendix: string; standardCode: string; specCode?: string; citedIn: string[]; course?: string; at: Date };
     /** When the fill-missing-text pass last tried this file (so a file with no
      *  readable text — .doc/.xls — is not retried forever). */
     textAttemptedAt?: Date;
@@ -217,7 +221,12 @@ const SupportingEvidenceSchema = new Schema<ISupportingEvidence>({
     notes: String,
     sourcePath: String,
     textAttemptedAt: Date,
-    aiPlacement: { type: Schema.Types.Mixed }
+    aiPlacement: { type: Schema.Types.Mixed },
+    // A web page read from a link inside another evidence document (e.g. a
+    // syllabus listed in "APPENDIX IV 1 SYLLABI LINKS.docx").
+    linkedFrom: { type: Schema.Types.Mixed },
+    // How the file was filed from the self-study's own appendix citations.
+    appendixRoute: { type: Schema.Types.Mixed }
   },
 
   // Linking

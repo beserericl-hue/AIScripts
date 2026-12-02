@@ -145,7 +145,7 @@ describe('<SpecRail />', () => {
         onSelect={() => {}}
       />
     );
-    expect(screen.queryByRole('tab', { name: /Unwritten/i })).toBeNull();
+    expect(screen.queryByRole('tab', { name: /Unanswered prompts/i })).toBeNull();
 
     rerender(
       <SpecRail
@@ -156,7 +156,7 @@ describe('<SpecRail />', () => {
         onSelect={() => {}}
       />
     );
-    expect(screen.getByRole('tab', { name: /Unwritten/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Unanswered prompts/i })).toBeInTheDocument();
   });
 
   it('has no curriculum-matrix (Matrices) entry — the matrix is not part of the self-study', () => {
@@ -353,7 +353,7 @@ describe('<SpecRail />', () => {
     await userEvent.click(screen.getByRole('tab', { name: /Unplaced/i }));
     expect(onSelect).toHaveBeenCalledWith(UNPLACED_KEY);
 
-    await userEvent.click(screen.getByRole('tab', { name: /Unwritten/i }));
+    await userEvent.click(screen.getByRole('tab', { name: /Unanswered prompts/i }));
     expect(onSelect).toHaveBeenCalledWith(UNWRITTEN_KEY);
 
     await userEvent.click(screen.getByRole('tab', { name: /Missing from import/i }));

@@ -191,18 +191,134 @@ export function appendixStandardMap(narratives: NarrativeTuple[]): Map<number, s
   return out;
 }
 
+export interface AppendixCitation { std: string; spec: string; count: number }
+
+/**
+ * Every specification whose answer cites "Appendix <n>" (roman or arabic),
+ * keyed by appendix number. "Appendix X" never matches inside "Appendix XI".
+ */
+export function appendixCitations(narratives: NarrativeTuple[]): Map<number, AppendixCitation[]> {
+  const per = new Map<number, Map<string, AppendixCitation>>();
+  const re = /\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi;
+  for (const n of narratives) {
+    if (!n.specCode) continue;
+    for (const m of (n.content || '').matchAll(re)) {
+      const a = numeralToInt(m[1]);
+      if (!a || a > 30) continue;
+      const k = `${n.standardCode}.${n.specCode}`;
+      const bucket = per.get(a) || new Map<string, AppendixCitation>();
+      const c = bucket.get(k) || { std: String(n.standardCode), spec: String(n.specCode), count: 0 };
+      c.count += 1;
+      bucket.set(k, c);
+      per.set(a, bucket);
+    }
+  }
+  const out = new Map<number, AppendixCitation[]>();
+  for (const [a, m] of per) out.set(a, [...m.values()]);
+  return out;
+}
+
+/** "See Appendix XII HS 2200 Fundamentals of Nonprofits Course: …" → "HS 2200 Fundamentals of Nonprofits". */
+export function appendixCourseName(narratives: NarrativeTuple[], appendix: number): string | undefined {
+  const re = /\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])\s*[-–:,]?\s*((?:[A-Z]{2,5})\s?\d{3,4}[A-Z]?\b[^:\n]{0,90}?)\s+course\b/gi;
+  const votes = new Map<string, number>();
+  for (const n of narratives) {
+    for (const m of (n.content || '').matchAll(re)) {
+      if (numeralToInt(m[1]) !== appendix) continue;
+      const name = m[2].replace(/\s+/g, ' ').replace(/&amp;/g, '&').trim();
+      votes.set(name, (votes.get(name) || 0) + 1);
+    }
+  }
+  return [...votes.entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+}
+
+/**
+ * An appendix the self-study does NOT map to one standard but CITES in its
+ * answers (Kennesaw: one appendix per course — "See Appendix XII HS 2200 …
+ * Course" — cited by ~25 specifications). The coordinator named the appendix,
+ * so the file belongs with the specifications that cite it: it is filed under
+ * the citing specification its own content matches best (else the one citing
+ * the appendix most). Returns null when no answer cites the appendix.
+ */
+export function appendixCitationRoute(
+  file: { filename: string; title?: string; text?: string },
+  narratives: NarrativeTuple[],
+  hint?: { standardCode?: string | null; specCode?: string | null }
+): (Suggestion & { citedIn: string[]; course?: string; appendixLabel: string }) | null {
+  const a = appendixFromName(file.filename) || (file.title ? appendixFromName(file.title) : null);
+  if (!a) return null;
+  const cites = appendixCitations(narratives).get(a.appendix) || [];
+  if (!cites.length) return null;
+  const citedIn = cites.map((c) => `${c.std}.${c.spec}`);
+  const citing = new Set(citedIn);
+  let pick: { std: string; spec: string; why: string } | null = null;
+  // An earlier (AI / coordinator) choice that is one of the citing specs wins.
+  if (hint?.standardCode && hint.specCode && citing.has(`${hint.standardCode}.${hint.specCode}`)) {
+    pick = { std: String(hint.standardCode), spec: String(hint.specCode), why: 'its content matches that answer best' };
+  }
+  if (!pick) {
+    // Rank ONLY the citing answers by the file's words (name ×2, text ×1),
+    // IDF-weighted across them — the shared "See Appendix …" boilerplate
+    // weighs nothing, the topic words decide. A clear winner only.
+    const pool = narratives.filter((n) => n.specCode && citing.has(`${n.standardCode}.${n.specCode}`));
+    const sets = pool.map((n) => new Set(tokenize(n.content)));
+    const df = new Map<string, number>();
+    for (const s of sets) for (const t of s) df.set(t, (df.get(t) || 0) + 1);
+    const idf = (t: string) => Math.log((pool.length + 1) / ((df.get(t) || 0) + 1));
+    const nameT = new Set([...tokenize(file.title || ''), ...tokenize(titleFromFilename(file.filename))]);
+    const bodyT = new Set(tokenize(file.text || '').slice(0, 1500));
+    const scored = pool
+      .map((n, i) => {
+        let s = 0;
+        for (const t of nameT) if (sets[i].has(t)) s += 2 * idf(t);
+        for (const t of bodyT) if (!nameT.has(t) && sets[i].has(t)) s += idf(t);
+        return { n, s };
+      })
+      .sort((x, y) => y.s - x.s);
+    if (scored[0] && scored[0].s > 0.5 && scored[0].s > (scored[1]?.s || 0) * 1.15) {
+      pick = { std: String(scored[0].n.standardCode), spec: String(scored[0].n.specCode), why: 'its content matches that answer best' };
+    }
+  }
+  if (!pick && hint?.standardCode) {
+    const sameStd = cites.filter((c) => c.std === String(hint.standardCode)).sort((x, y) => y.count - x.count)[0];
+    if (sameStd) pick = { std: sameStd.std, spec: sameStd.spec, why: `it is about Standard ${sameStd.std}` };
+  }
+  if (!pick) {
+    const top = [...cites].sort((x, y) => y.count - x.count || Number(x.std) - Number(y.std) || x.spec.localeCompare(y.spec))[0];
+    pick = { std: top.std, spec: top.spec, why: 'that answer cites it most' };
+  }
+  const course = appendixCourseName(narratives, a.appendix);
+  const n = citedIn.length;
+  return {
+    standardCode: pick.std,
+    specCode: pick.spec,
+    confidence: 0.9,
+    source: 'filename',
+    rationale: `Appendix ${a.label}${course ? ` (${course})` : ''} is cited in ${n === 1 ? `${pick.std}.${pick.spec}` : `${n} answers of your self-study`}${n > 1 ? `; filed under ${pick.std}.${pick.spec} because ${pick.why}` : ''}. The AI review reads it for every answer that cites Appendix ${a.label}.`,
+    alsoCitedIn: [],
+    citedIn,
+    course,
+    appendixLabel: a.label,
+  };
+}
+
 /**
  * Route an appendix-named file. Returns a high-confidence 'filename' suggestion
  * (the coordinator named the appendix) or null when the name has no appendix.
  */
 export function appendixRoute(
-  file: { filename: string; title?: string },
+  file: { filename: string; title?: string; text?: string },
   narratives: NarrativeTuple[]
 ): Suggestion | null {
   const a = appendixFromName(file.filename) || (file.title ? appendixFromName(file.title) : null);
   if (!a) return null;
   const map = appendixStandardMap(narratives);
   const mapped = map.get(a.appendix);
+  // Not mapped to a standard, but cited by the answers → file it with them.
+  if (!mapped) {
+    const cited = appendixCitationRoute(file, narratives);
+    if (cited) return cited;
+  }
   const std = mapped || (a.appendix >= 1 && a.appendix <= 21 ? String(a.appendix) : null);
   if (!std) return null;
 
@@ -420,7 +536,7 @@ export async function suggestStandardForFile(opts: {
   //    outright. Authoritative; we trust it and skip the AI call.
   const filenameSuggestions: Suggestion[] = [];
   const explicit = explicitStandardFromName(opts.filename) || explicitStandardFromName(opts.title);
-  const appendixHit = explicit ? null : appendixRoute({ filename: opts.filename, title: opts.title }, opts.narratives);
+  const appendixHit = explicit ? null : appendixRoute({ filename: opts.filename, title: opts.title, text: opts.text }, opts.narratives);
   if (appendixHit) filenameSuggestions.push(appendixHit);
   if (explicit) {
     filenameSuggestions.push({

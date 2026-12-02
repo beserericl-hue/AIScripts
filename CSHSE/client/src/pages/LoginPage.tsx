@@ -10,6 +10,8 @@ export default function LoginPage() {
   const [params] = useSearchParams();
   const justReset = params.get('reset') === '1';
   const linkError = params.get('linkError') === '1';
+  const rawReturn = params.get('returnTo') || '/dashboard';
+  const returnTo = rawReturn.startsWith('/') && !rawReturn.startsWith('//') ? rawReturn : '/dashboard';
   const navigate = useNavigate();
   const login = useAuthStore((state) => state.login);
 
@@ -20,7 +22,7 @@ export default function LoginPage() {
 
     try {
       await login(email, password);
-      navigate('/dashboard');
+      navigate(returnTo);
     } catch (err: any) {
       setError(err.response?.data?.error || 'Login failed. Please try again.');
     } finally {
@@ -45,6 +47,27 @@ export default function LoginPage() {
             <p className="mt-1 text-sm text-gray-500">
               Sign in to your account
             </p>
+          </div>
+
+          {/* CSHSE members (program coordinators, readers) sign in with their
+              CSHSE member account — no separate password. Kennesaw 2026-12-02:
+              going through the member-site menu every time was cumbersome; this
+              page can be bookmarked and is one click (MemberClicks sends a
+              signed-in member straight back here). */}
+          <a
+            href={`/sso/v1/memberclick/login?returnTo=${encodeURIComponent(returnTo)}`}
+            data-testid="login-memberclick"
+            className="btn btn-primary w-full"
+          >
+            Sign in with your CSHSE member account
+          </a>
+          <p className="mt-2 text-center text-xs text-gray-500">
+            Tip: bookmark this page — it takes you straight to your self-study.
+          </p>
+          <div className="my-6 flex items-center gap-3 text-xs text-gray-400">
+            <span className="h-px flex-1 bg-gray-200" />
+            or sign in with email
+            <span className="h-px flex-1 bg-gray-200" />
           </div>
 
           {/* Login Form */}
@@ -102,7 +125,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="btn btn-primary w-full"
+              className="btn btn-secondary w-full"
             >
               {isLoading ? (
                 <>
