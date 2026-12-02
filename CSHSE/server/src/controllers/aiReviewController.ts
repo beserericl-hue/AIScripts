@@ -63,6 +63,32 @@ async function persistAiReviewState(submission: any, state: any): Promise<void> 
   await Submission.updateOne({ _id: submission._id }, { $set: { aiReviewState: plain } });
 }
 
+/**
+ * Write ONLY the given Review-rail evidence docs (matched by sectionId) onto a
+ * FRESH copy of aiReviewState.evidenceDocs. The evidence endpoints (bulk upload,
+ * AI placement, accept, appendix routing) run for seconds to minutes; writing
+ * back the whole state they read at the start reverted everything saved
+ * meanwhile — e.g. coverage verdicts written by the coverage worker during an
+ * upload (Kennesaw 2026-12-02). Falls back to a full write only when the
+ * submission has no review state yet.
+ */
+export async function persistEvidenceDocChanges(submission: any, changed: any[]): Promise<void> {
+  if (!changed.length) return;
+  const fresh: any = await Submission.findById(submission._id).select('aiReviewState.evidenceDocs aiReviewState.buckets').lean();
+  if (!fresh?.aiReviewState) {
+    await persistAiReviewState(submission, (submission as any).aiReviewState);
+    return;
+  }
+  const docs: any[] = Array.isArray(fresh.aiReviewState.evidenceDocs) ? fresh.aiReviewState.evidenceDocs : [];
+  const plain = (d: any) => (d && typeof d.toObject === 'function' ? d.toObject() : d);
+  for (const d of changed) {
+    const i = docs.findIndex((x) => x && x.sectionId === d.sectionId);
+    if (i >= 0) docs[i] = plain(d);
+    else docs.push(plain(d));
+  }
+  await Submission.updateOne({ _id: submission._id }, { $set: { 'aiReviewState.evidenceDocs': docs } });
+}
+
 async function _loadOwnedSubmission(
   req: AuthenticatedRequest,
   res: Response
@@ -1810,6 +1836,10 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
   // then takes the duplicate path (adds a link) instead of a racing 2nd upload.
   const inFlight = new Map<string, Promise<unknown>>();
 
+  // Review-rail docs this request adds or changes — only these are written back.
+  const touchedDocIds = new Set<string>();
+  const hadState = !!(submission as any).aiReviewState && typeof (submission as any).aiReviewState === 'object' && !!(submission as any).aiReviewState.buckets;
+
   // Link an already-uploaded file to one more standard (a same-file copy that
   // sits in another standard's folder). Updates its review-rail references so
   // Approve materializes it under every standard folder it was delivered in.
@@ -1823,6 +1853,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
     d.referencedBySpecs = refs;
     if (!d.resolvedStd) { d.resolvedStd = ref.std; d.resolvedSpec = ref.spec; d.routing = { std: ref.std, spec: ref.spec, source: 'suggestion' }; }
     d.alsoInFolders = [...(d.alsoInFolders || []), ref.std];
+    touchedDocIds.add(d.sectionId);
     return true;
   };
 
@@ -2056,6 +2087,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
       // Into the review rail NOW (not after the batch) so a same-file copy later
       // in this batch can link onto it.
       state.evidenceDocs.push(doc);
+      touchedDocIds.add(sectionId);
       return {
         doc,
         summary: { ...doc, extractedText: undefined, extractedTextChars: text.length, extractError: extracted.error,
@@ -2090,8 +2122,12 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
     }
   }
 
-  (submission as any).markModified('aiReviewState');
-  await persistAiReviewState(submission, state);
+  if (hadState) {
+    await persistEvidenceDocChanges(submission, (state.evidenceDocs || []).filter((d: any) => touchedDocIds.has(d.sectionId)));
+  } else {
+    (submission as any).markModified('aiReviewState');
+    await persistAiReviewState(submission, state);
+  }
 
   const skipped = ((req as any).skippedFiles || []) as Array<{ fileName: string; reason: string }>;
   res.json({ ok: true, count: added.filter((a) => a.sectionId).length, added, skipped,
@@ -2734,6 +2770,7 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
   const state = (submission as any).aiReviewState;
   const docs: any[] = Array.isArray(state?.evidenceDocs) ? state.evidenceDocs : [];
   const out: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> = [];
+  const changedDocs: any[] = [];
   let checked = 0;
   for (const ev of evs) {
     const name = fixLatin1Filename(ev.file?.originalName || ev.url?.title || ev.description || '');
@@ -2778,11 +2815,9 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
       d.referencedBySpecs = [{ std: best.standardCode, spec: best.specCode || undefined }];
     }
     out.push({ id: String(ev._id), name, std: best.standardCode, spec: best.specCode, rationale: best.rationale });
+    if (d) changedDocs.push(d);
   }
-  if (out.length && state && docs.length) {
-    (submission as any).markModified('aiReviewState');
-    await persistAiReviewState(submission, state);
-  }
+  if (changedDocs.length) await persistEvidenceDocChanges(submission, changedDocs);
   return { routed: out.length, checked, files: out };
 }
 
@@ -2903,6 +2938,7 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
   const state = (submission as any).aiReviewState;
   const docs: any[] = Array.isArray(state?.evidenceDocs) ? state.evidenceDocs : [];
   const byId = new Map(out.results.map((r) => [String(r.id), r]));
+  const changedDocs: any[] = [];
   let placed = 0, working = 0, low = 0, failed = 0;
   for (const ev of todo) {
     if (excludedIds.has(String(ev._id))) continue;
@@ -2919,6 +2955,7 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
 
     const d = docs.find((x) => String(x.fileId || '') === String(ev._id));
     if (d) {
+      changedDocs.push(d);
       const pct = Math.round(conf * 100);
       if (ai.kind === 'working_file') {
         d.aiWorkingFile = true;
@@ -2937,10 +2974,7 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
       }
     }
   }
-  if (state && docs.length) {
-    (submission as any).markModified('aiReviewState');
-    await persistAiReviewState(submission, state);
-  }
+  if (changedDocs.length) await persistEvidenceDocChanges(submission, changedDocs);
   res.json({ ok: true, processed: todo.length, placed, workingFiles: working, lowConfidence: low, failed, remaining: remainingAfter, appendixRouted,
     results: out.results.map((r) => ({ ...r })) });
 }
@@ -2974,6 +3008,7 @@ export async function acceptAiPlacements(req: AuthenticatedRequest, res: Respons
   const state = (submission as any).aiReviewState;
   const docs: any[] = Array.isArray(state?.evidenceDocs) ? state.evidenceDocs : [];
   let accepted = 0;
+  const changedDocs: any[] = [];
   for (const ev of evs) {
     if (isCurriculumMatrixDocument(ev)) continue;
     accepted += 1;
@@ -2984,15 +3019,13 @@ export async function acceptAiPlacements(req: AuthenticatedRequest, res: Respons
     await ev.save();
     const d = docs.find((x) => String(x.fileId || '') === String(ev._id));
     if (d) {
+      changedDocs.push(d);
       d.resolvedStd = ai.standardCode;
       d.resolvedSpec = ai.specCode || undefined;
       d.routing = { std: ai.standardCode, spec: ai.specCode || undefined, source: 'coordinator' };
     }
   }
-  if (state && docs.length && accepted) {
-    (submission as any).markModified('aiReviewState');
-    await persistAiReviewState(submission, state);
-  }
+  if (changedDocs.length) await persistEvidenceDocChanges(submission, changedDocs);
   res.json({ ok: true, accepted });
 }
 
