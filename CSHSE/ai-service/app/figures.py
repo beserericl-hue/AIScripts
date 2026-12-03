@@ -204,6 +204,15 @@ CONDITIONAL_RULE = (
     "applies, suggest the program state its establishment date explicitly."
 )
 
+MINIMUMS_RULE = (
+    "MINIMUMS ARE FLOORS: 'at least', 'no less than', 'a minimum of' and 'every two weeks' set a "
+    "MINIMUM. Doing it MORE often or MORE of it SATISFIES the criterion — e.g. seminars that meet "
+    "weekly (or 8 times in a 14-week term) meet 'at least every two weeks'; 150 field hours meet "
+    "'at least 120'. Never report exceeding a minimum as a gap. Syllabi read from the program's "
+    "links document (named '… SYLLABI LINKS — <course> …') ARE the course syllabi: when one is "
+    "shown, the syllabus is provided."
+)
+
 EXAMPLES_RULE = (
     "EXAMPLES ARE NOT REQUIREMENTS: items a specification introduces with 'may include', 'such as', "
     "'among others', 'for example' or 'e.g.' are illustrations of acceptable content, not a checklist. "

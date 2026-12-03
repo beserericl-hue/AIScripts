@@ -156,7 +156,12 @@ export function selectCitedEvidence(opts: {
     }
     const w = bestWindow(c.text, weights, 1400, phrases);
     const hitsSpec = tokens(w.snippet).some((t) => specTerms.has(t));
-    if (!hitsSpec || w.score < 1) continue;
+    // The syllabus of a course the answer NAMES is always shown (its best
+    // passage): Kennesaw 21.f — the HS 3000 syllabus never says "seminar", so
+    // the reviewer was told "actual syllabi are not provided" although the
+    // answer links them.
+    const namedCourseSyllabus = !!(c.isLinkedPage && course);
+    if (!namedCourseSyllabus && (!hitsSpec || w.score < 1)) continue;
     scored.push({ id: c.id, heading: c.name, snippet: w.snippet, score: w.score * (c.isLinkedPage ? 1.2 : 1), course });
   }
   scored.sort((a, b) => b.score - a.score);

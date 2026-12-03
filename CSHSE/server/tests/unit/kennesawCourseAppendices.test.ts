@@ -170,6 +170,19 @@ describe('coverage reads the appendices an answer cites', () => {
     expect(selectCitedEvidence({ specPrompt: 'x', narrativeText: 'no appendix cited here', candidates })).toEqual([]);
   });
 
+  it('POSITIVE (21.f): the syllabus of a NAMED course is shown even when it never uses the prompt\'s words', () => {
+    const narr21f = 'See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links. HS 3000 students meet once a week (approx. 1.5 hrs).';
+    const cands = [
+      { id: 's3000', name: 'APPENDIX IV 1 SYLLABI LINKS — HS 3000 W01 · Foundation Internship', text: 'Class meets weekly on Tuesdays. Field placement 120 hours. Learning contract and competency logs.', isLinkedPage: true },
+      { id: 's2400', name: 'APPENDIX IV 1 SYLLABI LINKS — HS 2400 01 · Interviewing Skills', text: 'Class meets weekly.', isLinkedPage: true },
+      { id: 'p', name: 'APPENDIX IV Program Evaluation Data.xlsx', text: 'Enrollment counts by term.' },
+    ];
+    const ids = selectCitedEvidence({ specPrompt: 'Seminars are held at least every two weeks, separate from field hours.', narrativeText: narr21f, candidates: cands }).map((o) => o.id);
+    expect(ids).toContain('s3000');
+    expect(ids).not.toContain('s2400'); // NEGATIVE: course not named in the answer
+    expect(ids).not.toContain('p'); // NEGATIVE: ordinary file still needs a prompt-word hit
+  });
+
   it('helpers', () => {
     expect([...citedAppendixNumbers('See Appendix XI and appendix 4; Appendix X.')].sort((a, b) => a - b)).toEqual([4, 10, 11]);
     expect([...courseCodes('HS 2100, HHS4800 and HS 3200')]).toEqual(['HS2100', 'HHS4800', 'HS3200']);

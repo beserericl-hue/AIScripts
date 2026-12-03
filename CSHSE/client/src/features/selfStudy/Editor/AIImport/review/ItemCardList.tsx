@@ -17,6 +17,9 @@
  *  - Keyboard navigation: ArrowUp/Down + j/k navigate between cards,
  *    Enter selects, Space toggles the card's checkbox.
  */
+import { isCvDoc } from './evidenceDocKinds';
+import { stripGlyphNames } from './glyphNames';
+import { useLinkedSyllabi } from './useLinkedSyllabi';
 import { BulkUploadResults, BulkUploadRow } from '../../BulkUploadResults';
 import { scrollInPanel, resetHiddenFrames } from '../../../../../lib/scrollInPanel';
 import { EvidenceEntry, acceptAiSuggestions, applyAiSuggestions, entriesFromDataTransfer, entriesFromFileList, fillMissingText, suggestPlacementsForUnassigned, suggestedRows, uploadEvidenceInBatches } from '../../bulkEvidenceUpload';
@@ -508,6 +511,8 @@ interface ItemCardListProps {
   approvedIds?: Set<string>;
   onToggleApproval?: (rowId: string) => void;
   onApproveAll?: (rowIds: string[]) => void | Promise<void>;
+  /** Un-approve several items in ONE write (header checkbox / "Un-approve all"). */
+  onUnapproveMany?: (rowIds: string[]) => void | Promise<void>;
   onClearApprovals?: () => void;
   /** CR-070 — upload an appendix/evidence file for the selected spec inline. */
   /** CR-070 — upload a file for a specific card; the parent resolves the
@@ -661,11 +666,11 @@ function flattenPlaceholders(items: PlaceholderSection[]): CardItem[] {
     rowId: `placeholder-${idx}-${p.paragraphIndex}`,
     sectionId: `placeholder-${p.paragraphIndex}`,
     rawHeading: p.heading,
-    displayLabel: deriveDisplayLabel(p.heading, '(no content authored yet)'),
+    displayLabel: deriveDisplayLabel(p.heading, '(prompt with no answer yet)'),
     confidence: 0,
     kind: 'tag' as ItemKind,
     wordCount: 0,
-    snippet: '(no content authored yet — re-import after writing a response under this heading)',
+    snippet: 'Your document has this template prompt but no answer under it. Write the answer in the Self-Study editor (or in your document and import it again). If the answer is elsewhere, nothing to do — you can ignore this.',
     rationale: p.standardHint
       ? `Heading hints at Standard ${p.standardHint}${p.specHint ? `.${p.specHint}` : ''}.`
       : ''
@@ -701,6 +706,7 @@ export function ItemCardList({
   approvedIds,
   onToggleApproval,
   onApproveAll,
+  onUnapproveMany,
   onClearApprovals,
   onUploadFile,
   onAppendUnplacedToSpec,
@@ -849,8 +855,18 @@ export function ItemCardList({
   // background-eval-queue round-trip is in flight, so the coordinator can't
   // double-click. Re-enabled once the AI review has been queued.
   const [approvingAll, setApprovingAll] = useState(false);
+  // Everything in scope already approved → the same button UN-approves it all
+  // (Kennesaw: "if I made a mistake selecting all of them, I should be able to
+  // undo it the same way").
+  const allStandardApproved =
+    standardApproveIds.length > 0 && standardApproveIds.every((id) => approvedIds?.has(id));
   const handleApproveAll = useCallback(async () => {
     if (!onApproveAll || approvingAll) return;
+    if (allStandardApproved && onUnapproveMany) {
+      setApprovingAll(true);
+      try { await onUnapproveMany(standardApproveIds); } finally { setApprovingAll(false); }
+      return;
+    }
     setApprovingAll(true);
     // Safety net: the button MUST re-enable even if the approve promise never
     // settles (prod bug: a hung save-state POST froze it on "Approving…"). Cap
@@ -862,7 +878,7 @@ export function ItemCardList({
       clearTimeout(safety);
       setApprovingAll(false);
     }
-  }, [onApproveAll, approvingAll, standardApproveIds]);
+  }, [onApproveAll, onUnapproveMany, allStandardApproved, approvingAll, standardApproveIds]);
 
   // CR-032 — set of sectionIds whose underlying BucketItem / Tag has been
   // edited (editedAt !== undefined). Used by KindSection to render the
@@ -918,7 +934,10 @@ export function ItemCardList({
   // Header checkbox = approve / un-approve every item in the current spec.
   const toggleAll = () => {
     if (allChecked) {
-      items.forEach((r) => onToggleApproval?.(r.rowId));
+      // ONE write for all of them (a loop of single toggles over a stale set
+      // only ever un-approved the last item).
+      if (onUnapproveMany) void onUnapproveMany(items.map((r) => r.rowId));
+      else items.forEach((r) => onToggleApproval?.(r.rowId));
     } else {
       const toAdd = items.filter((r) => !checked.has(r.rowId)).map((r) => r.rowId);
       if (onApproveAll) onApproveAll(toAdd);
@@ -959,15 +978,38 @@ export function ItemCardList({
   // affordances ship in a future slice; for now the goal is just to
   // surface that the detector ran.
   if (selectedKey === CVS_KEY) {
+    const cvFiles = (evidenceDocs || []).filter((d) => isCvDoc(d as any));
     return (
-      <CVsView
-        cvs={cvs || []}
-        onShowInSource={onShowInSource}
-        approvedIds={approvedIds}
-        onToggleApproval={onToggleApproval}
-        onApproveAll={onApproveAll}
-        onClearApprovals={onClearApprovals}
-      />
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+        {(cvs || []).length > 0 && (
+          <CVsView
+            cvs={cvs || []}
+            onShowInSource={onShowInSource}
+            approvedIds={approvedIds}
+            onToggleApproval={onToggleApproval}
+            onApproveAll={onApproveAll}
+            onClearApprovals={onClearApprovals}
+          />
+        )}
+        {cvFiles.length > 0 ? (
+          <div data-testid="cv-files">
+            <div className="border-b border-gray-200 bg-white px-4 py-2 text-sm text-gray-700">
+              <strong>{cvFiles.length}</strong> CV file{cvFiles.length === 1 ? '' : 's'} you uploaded
+              <span className="text-gray-500"> — recognised as faculty CVs (they support 6.a).</span>
+            </div>
+            <EvidenceDocsView
+              docs={cvFiles}
+              onShowInSource={onShowInSource}
+              approvedIds={approvedIds}
+              onToggleApproval={onToggleApproval}
+              onApproveAll={onApproveAll}
+              onClearApprovals={onClearApprovals}
+            />
+          </div>
+        ) : (cvs || []).length === 0 ? (
+          <CVsView cvs={[]} onShowInSource={onShowInSource} approvedIds={approvedIds} onToggleApproval={onToggleApproval} onApproveAll={onApproveAll} onClearApprovals={onClearApprovals} />
+        ) : null}
+      </div>
     );
   }
 
@@ -991,6 +1033,8 @@ export function ItemCardList({
   if (selectedKey === SYLLABI_KEY) {
     const syllabi = (evidenceDocs || []).filter((d) => d.docSubKind === 'syllabus');
     return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+      <LinkedSyllabiNote />
       <EvidenceDocsView
         docs={syllabi}
         onShowInSource={onShowInSource}
@@ -999,10 +1043,11 @@ export function ItemCardList({
         onApproveAll={onApproveAll}
         onClearApprovals={onClearApprovals}
       />
+      </div>
     );
   }
   if (selectedKey === PAPERS_KEY) {
-    const papers = (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus');
+    const papers = (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus' && !isCvDoc(d as any));
     return (
       <EvidenceDocsView
         docs={papers}
@@ -1070,23 +1115,26 @@ export function ItemCardList({
             <>
               <button
                 data-testid="approve-all"
+                data-all-approved={allStandardApproved ? 'true' : 'false'}
                 onClick={handleApproveAll}
                 aria-busy={approvingAll}
                 disabled={isPlaceholder || approvingAll || standardApproveIds.length === 0}
                 className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-100 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
                 title={currentStandard
-                  ? `Approve EVERY item across all specifications of Standard ${currentStandard} (a–f) and move them to the Self-Study editor. To approve just one subspecification, use the “Reviewed” button on its card.`
+                  ? `Approve EVERY item across all specifications of Standard ${currentStandard} (a–f) and move them to the Self-Study editor. To approve one item, use the Approve button on its card. Click again when everything is approved to un-approve it all.`
                   : 'Approve every item shown and move them to the Self-Study editor.'}
               >
                 {approvingAll ? (
                   <>
                     <Loader2 className="h-3 w-3 animate-spin" aria-hidden />{' '}
-                    {currentStandard ? `Approving Standard ${currentStandard}…` : 'Approving…'}
+                    {allStandardApproved ? 'Un-approving…' : currentStandard ? `Approving Standard ${currentStandard}…` : 'Approving…'}
                   </>
                 ) : (
                   <>
                     <Check className="h-3 w-3" aria-hidden />{' '}
-                    {currentStandard ? `Approve all of Standard ${currentStandard} → editor` : 'Approve all shown → editor'}
+                    {allStandardApproved && onUnapproveMany
+                      ? currentStandard ? `Un-approve all of Standard ${currentStandard}` : 'Un-approve all shown'
+                      : currentStandard ? `Approve all of Standard ${currentStandard} → editor` : 'Approve all shown → editor'}
                   </>
                 )}
               </button>
@@ -1094,7 +1142,7 @@ export function ItemCardList({
                 <button
                   onClick={onClearApprovals}
                   className="rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
-                  title="Clear the reviewed flag across all specs"
+                  title="Un-approve every item in every specification"
                 >
                   Clear approvals
                 </button>
@@ -1544,8 +1592,8 @@ function ItemCard({
           onClick={(e) => e.stopPropagation()}
           disabled={disabled}
           className="mt-1 h-4 w-4 rounded text-emerald-600 focus:ring-emerald-500 disabled:opacity-40"
-          aria-label={approved ? 'Approved (reviewed) — uncheck to un-approve' : 'Approve (mark reviewed)'}
-          title={approved ? 'Approved — uncheck to un-approve' : 'Check to approve (Reviewed)'}
+          aria-label={approved ? 'Approved — uncheck to un-approve' : 'Approve'}
+          title={approved ? 'Approved — in the Self-Study editor. Uncheck to un-approve (takes it back out).' : 'Check to approve — copies this text into the Self-Study editor. Same as the Approve button.'}
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -1759,14 +1807,14 @@ function ItemCard({
                   e.stopPropagation();
                   onToggleApproval();
                 }}
-                title={approved ? 'Mark this item as not-yet-reviewed' : 'Mark this item as reviewed'}
+                title={approved ? 'Approved — click to un-approve (takes it back out of the editor)' : 'Approve — copies this text into the Self-Study editor'}
                 className={`${isEdited || onEditStart || onChangeKind ? '' : 'ml-auto'} inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium ${
                   approved
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                     : 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
                 }`}
               >
-                <Check className="h-3 w-3" aria-hidden /> {approved ? 'Reviewed' : 'Approve'}
+                <Check className="h-3 w-3" aria-hidden /> {approved ? 'Approved' : 'Approve'}
               </button>
             )}
           </div>
@@ -2080,9 +2128,12 @@ const BULK_ACCEPT =
 function BulkEvidenceDropZone({
   submissionId,
   onUploaded,
+  compact = false,
 }: {
   submissionId: string | null;
   onUploaded: () => void | Promise<void>;
+  /** One slim line once files exist (Kennesaw: "a lot of wasted space on top"). */
+  compact?: boolean;
 }): JSX.Element {
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -2151,9 +2202,10 @@ function BulkEvidenceDropZone({
   );
 
   return (
-    <div className="border-b border-gray-200 bg-white px-4 py-3">
+    <div className={`border-b border-gray-200 bg-white px-4 ${compact ? 'py-1.5' : 'py-3'}`}>
       <div
         data-testid="bulk-evidence-dropzone"
+        data-compact={compact ? 'true' : 'false'}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);
@@ -2167,7 +2219,9 @@ function BulkEvidenceDropZone({
           });
         }}
         onClick={() => inputRef.current?.click()}
-        className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-4 text-center transition-colors ${
+        className={`flex cursor-pointer items-center justify-center rounded-lg border-2 border-dashed px-4 text-center transition-colors ${
+          compact ? 'flex-row gap-2 py-1' : 'flex-col gap-1 py-4'
+        } ${
           dragOver ? 'border-cshse-500 bg-cshse-50' : 'border-gray-300 bg-gray-50 hover:border-cshse-400 hover:bg-cshse-50/40'
         }`}
       >
@@ -2176,12 +2230,14 @@ function BulkEvidenceDropZone({
         ) : (
           <Upload className="h-5 w-5 text-cshse-600" aria-hidden />
         )}
-        <span className="text-sm font-medium text-gray-800">
-          Drop supporting files here to add them
+        <span className={`${compact ? 'text-xs' : 'text-sm'} font-medium text-gray-800`}>
+          {compact ? 'Add more supporting files — drop them here or click' : 'Drop supporting files here to add them'}
         </span>
-        <span className="text-[11px] text-gray-500">
-          Files or whole folders · PDF, Word, Excel, PowerPoint, CSV or images · we’ll suggest a Standard &amp; Sub-specification for each
-        </span>
+        {!compact && (
+          <span className="text-[11px] text-gray-500">
+            Files or whole folders · PDF, Word, Excel, PowerPoint, CSV or images · we’ll suggest a Standard &amp; Sub-specification for each
+          </span>
+        )}
         <button
           type="button"
           data-testid="bulk-evidence-folder-button"
@@ -2189,7 +2245,7 @@ function BulkEvidenceDropZone({
             e.stopPropagation();
             folderRef.current?.click();
           }}
-          className="mt-1 rounded border border-cshse-300 bg-white px-2 py-0.5 text-[11px] font-medium text-cshse-700 hover:bg-cshse-50"
+          className={`${compact ? '' : 'mt-1 '}rounded border border-cshse-300 bg-white px-2 py-0.5 text-[11px] font-medium text-cshse-700 hover:bg-cshse-50`}
         >
           Choose a folder…
         </button>
@@ -2339,6 +2395,8 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
   const [docQuery, setDocQuery] = React.useState('');
   const [stdFilter, setStdFilter] = React.useState('');
   const [specFilter, setSpecFilter] = React.useState('');
+  // Kennesaw: "I don't see a filter with unapproved."
+  const [approvalFilter, setApprovalFilter] = React.useState<'all' | 'unapproved' | 'approved'>('all');
 
   // Standards that at least one doc is routed to (for the Standard dropdown),
   // numeric-sorted. Subspec options are the specs present under the chosen std.
@@ -2361,6 +2419,10 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
   const filteredDocs = React.useMemo(() => {
     const q = docQuery.trim().toLowerCase();
     return docs.filter((d) => {
+      if (approvalFilter !== 'all') {
+        const ok = !!approvedIds?.has(d.sectionId);
+        if (approvalFilter === 'approved' ? !ok : ok) return false;
+      }
       if (stdFilter) {
         const routes = docStdSpecs(d);
         const hit = routes.some(
@@ -2377,9 +2439,10 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
       }
       return true;
     });
-  }, [docs, docQuery, stdFilter, specFilter]);
-  const isFiltering = !!(stdFilter || docQuery.trim());
+  }, [docs, docQuery, stdFilter, specFilter, approvalFilter, approvedIds]);
+  const isFiltering = !!(stdFilter || docQuery.trim() || approvalFilter !== 'all');
   const clearFilters = () => {
+    setApprovalFilter('all');
     setDocQuery('');
     setStdFilter('');
     setSpecFilter('');
@@ -2411,7 +2474,7 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
   };
   return (
     <div className="flex h-full flex-1 flex-col bg-gray-50">
-      <BulkEvidenceDropZone submissionId={submissionId} onUploaded={loadPersistedReviewState} />
+      <BulkEvidenceDropZone submissionId={submissionId} onUploaded={loadPersistedReviewState} compact />
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-white px-4 py-2 text-sm">
         <div>
           <span className="font-medium text-gray-800">
@@ -2454,6 +2517,19 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
       </div>
       {/* Document search — find the docs indexed for a Standard / Subspec, or by text. */}
       <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-gray-50 px-4 py-2 text-xs">
+        <label className="flex items-center gap-1 text-gray-600">
+          <span className="font-medium">Show</span>
+          <select
+            data-testid="evdocs-approval-filter"
+            value={approvalFilter}
+            onChange={(e) => setApprovalFilter(e.target.value as any)}
+            className="rounded border border-gray-300 bg-white px-1.5 py-1 text-xs focus:border-cshse-400 focus:outline-none"
+          >
+            <option value="all">all</option>
+            <option value="unapproved">not yet approved</option>
+            <option value="approved">approved</option>
+          </select>
+        </label>
         <span className="font-medium text-gray-600">Find documents:</span>
         <input
           type="search"
@@ -2581,7 +2657,7 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
               {d.imageCount > 0 && <span>· {d.imageCount} image{d.imageCount === 1 ? '' : 's'}</span>}
             </div>
             {d.summary && (
-              <p className="mt-2 text-xs text-gray-700 line-clamp-3">{d.summary}</p>
+              <p className="mt-2 text-xs text-gray-700 line-clamp-3">{stripGlyphNames(d.summary)}</p>
             )}
             {/* Bulk-import AI suggestion — why this standard was suggested. The
                 routing dropdowns below are pre-filled with it; the coordinator
@@ -2711,6 +2787,33 @@ function EvidenceDocsView({ docs, onShowInSource, approvedIds, onToggleApproval,
         })}
       </ul>
       )}
+    </div>
+  );
+}
+
+/** Syllabus web links read from a links document — listed under Syllabi. */
+function LinkedSyllabiNote(): JSX.Element | null {
+  const submissionId = useAIImportStore((s) => s.submissionId);
+  const links = useLinkedSyllabi(submissionId).data || [];
+  if (links.length === 0) return null;
+  return (
+    <div className="border-b border-gray-200 bg-white px-4 py-2 text-sm text-gray-700" data-testid="linked-syllabi">
+      <div>
+        <strong>{links.length}</strong> syllab{links.length === 1 ? 'us' : 'i'} read from the web links in your links document
+        <span className="text-gray-500"> — the AI reads these when it checks coverage. They are in the File Library.</span>
+      </div>
+      <ul className="mt-1 max-h-48 overflow-auto text-xs text-gray-600">
+        {links.map((l) => (
+          <li key={l._id} className="truncate">
+            {l.url ? (
+              <a href={l.url} target="_blank" rel="noreferrer" className="text-cshse-700 hover:underline">{l.title || l.url}</a>
+            ) : (
+              l.title
+            )}
+            {l.standardCode && <span className="ml-1 text-gray-400">({l.standardCode}{l.specCode ? `.${l.specCode}` : ''})</span>}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
