@@ -626,3 +626,82 @@ def test_standard_context_descriptor_does_not_bleed_into_prior_spec():
     assert four_c is not None
     assert "Policies and Procedures" not in four_c.body_text
 
+
+
+# ── Kennesaw 2026-12-03: numbered LISTS inside intro answers; "20 d." heading ──
+
+def _ksu_intro_doc():
+    return [
+        "1. Specify the degree(s) offered for which accreditation is being sought.",
+        "Response:",
+        "A Bachelor of Science in Human Services.",
+        "3. Describe the Program (Do not duplicate information requested in the specifications for Standard 1)",
+        "3a. Briefly describe the strengths of the Program and any attributes that make the Program unique.",
+        "Concentration Pathways: the HS student must choose one of the following concentration pathways.",
+        "1. Advocacy, Relational Practice, and Social Work: Students focus on direct practice.",
+        "2. Nonprofit Leadership, Policy & Administration: Students develop management competencies.",
+        "3. Related Studies in Human Services: Students integrate an approved set of courses.",
+        "The Double Owl Pathways let HS students earn graduate credentials.",
+        "3b. Describe institutional course requirements for all students.",
+        "Response: KSU core IMPACTS curriculum.",
+        "4d. Describe any major curriculum changes prior to accreditation.",
+        "1. A new required course has been added to strengthen these standards:",
+        "Standard 12b. Small Groups – 1. Overview of how small groups are used.",
+        "Standard 13c (KS-M): The major models used to conceptualize prevention.",
+        "Standard 16b. Assess and analyze the needs of clients.",
+        "2. Title of one concentration has been changed.",
+        "6. Hybrid or Online Course Delivery: If more than 50% of courses are online…",
+        "Response: Not Applicable",
+        "B. Include a glossary of terms as they are used in the self-study.",
+        "Response: HS — Human Services.",
+        "I. GENERAL PROGRAM CHARACTERISTICS",
+        "Standard 1: The primary program objective shall be to prepare professionals.",
+        "1a. The program is part of a degree-granting institution.",
+        "Response: KSU is accredited by SACSCOC.",
+    ]
+
+
+def test_intro_numbered_list_items_stay_in_their_answer():
+    sections = walk_template_paragraphs(_ksu_intro_doc())
+    intro = [s for s in sections if s.is_introduction]
+    heads = [s.heading[:20] for s in intro]
+    # Only the template's own prompts open intro sections.
+    assert [s.heading[:3] for s in intro] == ["1. ", "3. ", "3a.", "3b.", "4d.", "6. ", "B. "], heads
+    s3a = next(s for s in intro if s.heading.startswith("3a."))
+    body = "\n".join(s3a.body_paragraphs)
+    for frag in ("1. Advocacy", "2. Nonprofit Leadership", "3. Related Studies", "Double Owl"):
+        assert frag in body, frag
+    s4d = next(s for s in intro if s.heading.startswith("4d."))
+    body = "\n".join(s4d.body_paragraphs)
+    for frag in ("1. A new required course", "Standard 12b. Small Groups", "Standard 13c (KS-M)",
+                 "Standard 16b. Assess", "2. Title of one concentration"):
+        assert frag in body, frag
+    # No intro text becomes a Standard spec.
+    assert not any(s.standard_hint for s in intro)
+
+
+def test_intro_prompt_numbers_still_cut():
+    sections = walk_template_paragraphs(_ksu_intro_doc())
+    hybrid = next(s for s in sections if s.heading.startswith("6. Hybrid"))
+    assert hybrid.is_introduction and hybrid.body_paragraphs == ["Not Applicable"]
+    spec = next(s for s in sections if s.heading.startswith("1a."))
+    assert (spec.standard_hint, spec.spec_hint) == ("1", "a") and not spec.is_introduction
+
+
+def test_spaced_spec_heading_20_d():
+    assert _match_heading("20 d. Strategies for self-care.") == ("20", "d")
+    # Ordinary prose with a number and a word is not a heading.
+    assert _match_heading("20 days of fieldwork are required.") is None
+    assert _match_heading("12 a week") is None
+    paras = [
+        "Standard 20: The program shall provide experiences and support.",
+        "20c. Awareness of intercultural fluency.",
+        "Response: HS 4950 covers this.",
+        "20 d. Strategies for self-care.",
+        "Response: See Appendix XXIII Sample PPT Trauma Work and Self-Care.",
+        "20e. Reflection on professional self.",
+        "Response: Portfolio.",
+    ]
+    secs = {(s.standard_hint, s.spec_hint): s for s in walk_template_paragraphs(paras)}
+    assert "Appendix XXIII" in " ".join(secs[("20", "d")].body_paragraphs)
+    assert "Appendix XXIII" not in " ".join(secs[("20", "c")].body_paragraphs)

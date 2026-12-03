@@ -109,6 +109,11 @@ _HEADING_PATTERNS = [
     re.compile(r"^\s*(?P<std>\d{1,2})\.(?P<spec>[a-j])(?:\.|\s|$)"),
     # "1a." / "2b" — undotted spec form (template intro-section form)
     re.compile(r"^\s*(?P<std>\d{1,2})(?P<spec>[a-j])(?:\.|\s|$)"),
+    # "20 d. Strategies for self-care." — a SPACE between number and letter
+    # (Kennesaw 20.d). Unmatched, 20.d's answer silently merged into 20.c and
+    # 20.d showed red. The period after the letter is required so ordinary
+    # prose ("20 a week…") never matches.
+    re.compile(r"^\s*(?P<std>\d{1,2})\s+(?P<spec>[a-j])\.(?:\s|$)"),
     # Section root like "1." / "2." / "Standard 1" — std hint without spec
     re.compile(r"^\s*(?P<std>\d{1,2})\.\s"),
     re.compile(r"^\s*Standard\s+(?P<std>\d{1,2})\b\s*$", re.IGNORECASE),
@@ -968,6 +973,44 @@ def walk_template_paragraphs(
     return walk_template_blocks([("p", t) for t in paragraph_texts])
 
 
+# The document Introduction's own prompts. A BARE number ("1.", "6.") opens a
+# new intro section only when it reads like a template prompt ("2. Describe the
+# institution.", "6. Hybrid or Online Course Delivery:"). Programs number LISTS
+# inside their answers — Kennesaw 3a: "1. Advocacy, Relational Practice…",
+# "2. Nonprofit Leadership…", "3. Related Studies…"; 4b/4d: "1. It was
+# suggested…", "2. Title of one concentration…". Cut at those, items 1 and 2
+# became empty "unanswered prompts", their text vanished from the answer, and
+# item 3 became a stray Introduction section of its own.
+_INTRO_PROMPT_RE = re.compile(
+    r"^\s*\d{1,2}\s*[.)]\s*(?:briefly\s+)?(?:specify|describe|include|provide|furnish|"
+    r"document|demonstrate|explain|list|identify|attach|discuss|summari[sz]e|indicate|"
+    r"submit|hybrid|online|off[- ]campus|interim|reaccreditation|if\s+the\s+program|"
+    r"glossary)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_intro_prompt_break(text: str) -> bool:
+    """Inside the document Introduction, does this heading-looking line start a
+    new intro PROMPT (vs. a numbered list item / citation inside an answer)?"""
+    # "Standard 12b. Small Groups – …" / "Standard 13c (KS-M): …" inside an intro
+    # answer are curriculum CITATIONS (4d lists which Standards a new course
+    # serves), never intro prompts — the region-ending Standard ROOT is handled
+    # before this is reached.
+    if re.match(r"^\s*Standard\b", text, re.IGNORECASE):
+        return False
+    # "2a." / "3b." / "5a." — the template's lettered intro sub-prompts.
+    if re.match(r"^\s*\d{1,2}\.?[a-j](?:\.|\s|$)", text):
+        return True
+    # "A. Required Self-Study…" / "B. Include a glossary…" — group headers.
+    if re.match(r"^\s*[A-Z]\.\s+[A-Z]", text):
+        return True
+    # A bare number: a prompt only when it reads like one.
+    if re.match(r"^\s*\d{1,2}\s*[.)]", text):
+        return bool(_INTRO_PROMPT_RE.match(text))
+    return True
+
+
 def _is_real_break(
     hit: tuple[str | None, str | None],
     text: str,
@@ -992,7 +1035,9 @@ def _is_real_break(
     # "2a." prompts ARE its structure), and a bare fragment with no standards
     # region at all (e.g. unit-test snippets, partial pastes) keeps the legacy
     # behavior where every numbered heading cuts.
-    if in_introduction or not has_standards_region:
+    if in_introduction:
+        return _is_intro_prompt_break(text)
+    if not has_standards_region:
         return True
     std_hint, spec_hint = hit
     # A Standard root ("Standard 4:" / bare "Standard 4") or a lettered group
