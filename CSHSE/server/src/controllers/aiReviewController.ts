@@ -17,6 +17,10 @@ import { syncPartApprovalsFromReview } from '../services/specPartApprovals';
 import { splitReviewStateIntoParts, composeSpecNarrativeHtml } from '../services/specPartSplit';
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
+import { createHash } from 'crypto';
+import { stripGlyphNames } from '../services/glyphNames';
+
+const contentHash = (s: string) => createHash('sha1').update(s || '').digest('hex');
 
 import { Document, Packer, Paragraph, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle } from 'docx';
 
@@ -748,20 +752,42 @@ async function materializeApprovedToEditor(
     }
   }
   if (!submission.narratives) submission.narratives = new Map();
+  // Kennesaw 2026-12-03 — un-approving must UNDO the approve: what Review put
+  // into the editor comes back out when its last approved item is unchecked.
+  // We remember a hash of exactly what was materialized per key; content the
+  // coordinator has since edited in the editor (hash differs) is never cleared.
+  const hashes: Record<string, string> = (state.materializedHashes = { ...(state.materializedHashes || {}) });
+  const specHash = (v: any) => contentHash(`${v?.content || ''}\u0000${v?.supportingEvidenceText || ''}`);
   for (const { std, spec, narr, ev } of bySpec.values()) {
     if (narr.length === 0 && ev.length === 0) continue;
     const stdMap: Map<string, any> = submission.narratives.get(std) || new Map();
     const existing = stdMap.get(spec);
-    stdMap.set(spec, {
+    const next = {
       // Numbered parts go under their own "4.a.2 …" heading, in official order.
       content: narr.length ? composeSpecNarrativeHtml(narr, std, spec) : existing?.content || '',
       supportingEvidenceText: ev.length ? ev.join('\n\n') : existing?.supportingEvidenceText || '',
       lastModified: new Date(),
       isComplete: existing?.isComplete ?? false,
       linkedDocuments: existing?.linkedDocuments || [],
-    });
+    };
+    stdMap.set(spec, next);
+    hashes[`spec:${std}.${spec}`] = specHash(next);
     submission.narratives.set(std, stdMap);
     affected.push({ std, spec });
+  }
+  // Keys that were materialized before but have NO approved item now.
+  for (const key of Object.keys(hashes)) {
+    if (!key.startsWith('spec:')) continue;
+    const [std, spec] = key.slice(5).split('.');
+    if (bySpec.has(`${std}.${spec}`) && (bySpec.get(`${std}.${spec}`)!.narr.length || bySpec.get(`${std}.${spec}`)!.ev.length)) continue;
+    const stdMap: Map<string, any> | undefined = submission.narratives.get(std);
+    const existing = stdMap?.get(spec);
+    if (existing && specHash(existing) === hashes[key]) {
+      stdMap!.set(spec, { ...(existing.toObject ? existing.toObject() : existing), content: '', supportingEvidenceText: '', lastModified: new Date() });
+      submission.narratives.set(std, stdMap);
+      affected.push({ std, spec });
+    }
+    delete hashes[key];
   }
   submission.markModified('narratives');
 
@@ -776,10 +802,27 @@ async function materializeApprovedToEditor(
   for (const [ik, ib] of Object.entries(introsState)) {
     // An empty draft (no text) never overwrites the editor's introduction.
     const approvedItems = (ib?.items || []).filter((it: any) => approved.has(it.sectionId) && introItemHasBody(it));
-    if (approvedItems.length === 0) continue;
-    const html = approvedItems
-      .map((it: any) => it.htmlSnippet || `<p>${escapeHtml(it.snippet || '')}</p>`)
-      .join('\n<hr class="ai-import-merge"/>\n');
+    const hk = `intro:${ik}`;
+    const current: string =
+      ik === 'document'
+        ? submission.documentIntroduction || ''
+        : ik.startsWith('standard-')
+        ? (submission.standardIntroductions?.get?.(ik.slice('standard-'.length)) as string) || ''
+        : '';
+    let html: string;
+    if (approvedItems.length === 0) {
+      // Un-approved its last item: take back exactly what Review put there.
+      if (!hashes[hk]) continue;
+      const unchanged = contentHash(current) === hashes[hk];
+      delete hashes[hk];
+      if (!unchanged) continue;
+      html = '';
+    } else {
+      html = approvedItems
+        .map((it: any) => it.htmlSnippet || `<p>${escapeHtml(it.snippet || '')}</p>`)
+        .join('\n<hr class="ai-import-merge"/>\n');
+      hashes[hk] = contentHash(html);
+    }
     if (ik === 'document') {
       submission.documentIntroduction = html;
       introTouched = true;
@@ -790,6 +833,7 @@ async function materializeApprovedToEditor(
       introTouched = true;
     }
   }
+  submission.markModified('aiReviewState');
   if (introTouched) {
     submission.markModified('documentIntroduction');
     submission.markModified('standardIntroductions');
@@ -1924,7 +1968,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
         // No retry here: a slow upload request trips the proxy's 100s limit
         // (prod 524). Files left without text are filled by fill-missing-text.
         : await extractFileText({ s3Key, s3Bucket: bucket, mimeType: mime, filename: f.originalname });
-      const text = extracted.text || '';
+      const text = stripGlyphNames(extracted.text || '');
 
       // A curriculum matrix is kept in the File Library but is NOT part of the
       // self-study: never suggested/filed under a Standard, never indexed, never

@@ -266,21 +266,35 @@ function FullReviewStep(): JSX.Element {
   // set-approved recomputes Submission.narratives from the approved set). Flush
   // any pending rail edits first so the server applies the latest content, then
   // persist the approved set (which triggers the apply).
-  const persistAndApply = useCallback(
-    async (next: string[]) => {
-      // Flush pending rail edits BEST-EFFORT so the server applies the latest
-      // content — but never let a slow/stuck save-state chain block the approve
-      // (it shares a promise queue; a hung POST would otherwise hang forever and
-      // freeze the Approve-all button on "Approving…"). Cap the flush, then
-      // always run the materialize + AI-review enqueue (persistApprovedIds
-      // try/catches internally, so it always settles).
-      await Promise.race([
+  const setApproval = useAIImportStore((s) => s.setApproval);
+  const flushEdits = useCallback(
+    // Flush pending rail edits BEST-EFFORT so the server applies the latest
+    // content — capped so a slow save-state chain never blocks the approve.
+    () =>
+      Promise.race([
         saveReviewStateToServer().catch(() => false),
         new Promise((resolve) => setTimeout(resolve, 12000)),
-      ]);
+      ]),
+    [saveReviewStateToServer]
+  );
+  const persistAndApply = useCallback(
+    async (next: string[]) => {
+      await flushEdits();
       await persistApprovedIds(next);
     },
-    [saveReviewStateToServer, persistApprovedIds]
+    [flushEdits, persistApprovedIds]
+  );
+  // Approve / un-approve SEVERAL items against the CURRENT set (never a stale
+  // render-time copy): optimistic first, then one serialized latest-wins write.
+  const applyApproval = useCallback(
+    async (ids: string[], approve: boolean) => {
+      const cur = new Set(useAIImportStore.getState().approvedIds || []);
+      for (const id of ids) (approve ? cur.add(id) : cur.delete(id));
+      useAIImportStore.setState({ approvedIds: Array.from(cur) });
+      await flushEdits();
+      await setApproval(ids, approve);
+    },
+    [flushEdits, setApproval]
   );
 
   // CR-032 — which item is currently being edited in the right preview pane.
@@ -299,16 +313,16 @@ function FullReviewStep(): JSX.Element {
   );
   const toggleApproval = useCallback(
     (rowId: string) => {
-      const next = new Set(approvedIds);
-      if (next.has(rowId)) next.delete(rowId);
-      else next.add(rowId);
-      // Optimistic: reflect the approval in the store immediately so the
-      // checkbox / "Reviewed" badge respond instantly, instead of waiting for
-      // the (awaited) save-then-materialize round-trip inside persistAndApply.
-      useAIImportStore.setState({ approvedIds: Array.from(next) });
-      void persistAndApply(Array.from(next));
+      const isApproved = (useAIImportStore.getState().approvedIds || []).includes(rowId);
+      void applyApproval([rowId], !isApproved);
     },
-    [approvedIds, persistAndApply]
+    [applyApproval]
+  );
+  const unapproveMany = useCallback(
+    async (rowIds: string[]) => {
+      await applyApproval(rowIds, false);
+    },
+    [applyApproval]
   );
   // Background AI review: the server's set-approved handler queues every
   // affected spec for AI evaluation as soon as the text is materialized. This
@@ -342,16 +356,12 @@ function FullReviewStep(): JSX.Element {
   }, [bgReview.data?.running, loadPersistedReviewState]);
   const approveAll = useCallback(
     async (rowIds: string[]) => {
-      const next = new Set(approvedIds);
-      for (const id of rowIds) next.add(id);
       // Materialize to the editor, THEN start watching the background AI-review
       // queue the server just filled (set-approved enqueues affected specs).
-      // Returns the promise so the button can show an in-progress state and
-      // stay disabled until the approve + eval-queue round-trip completes.
-      await persistAndApply(Array.from(next));
+      await applyApproval(rowIds, true);
       queryClient.invalidateQueries({ queryKey: ['eval-progress', submissionId] });
     },
-    [approvedIds, persistAndApply, queryClient, submissionId]
+    [applyApproval, queryClient, submissionId]
   );
   const clearApprovals = useCallback(() => {
     void persistAndApply([]);
@@ -819,6 +829,37 @@ function FullReviewStep(): JSX.Element {
   // Resolve the item the Compare overlay is editing (across spec buckets,
   // unplaced tags, and introduction buckets) so the overlay can seed its
   // editor + source pane.
+  // Every text item in rail order — the Document Introduction, then each
+  // standard's introduction + its specifications — so Compare can step
+  // 2a → 2b → 2c without going back to the list.
+  const compareOrder = useMemo(() => {
+    const out: Array<{ sectionId: string; label: string }> = [];
+    const short = (h: string) => (h || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+    for (const it of introductions?.document?.items || []) out.push({ sectionId: it.sectionId, label: `Introduction · ${short(it.heading || '')}` });
+    const keys = Object.keys(buckets).sort((a, b) => {
+      const [sa, pa] = a.split('.'); const [sb, pb] = b.split('.');
+      return Number(sa) - Number(sb) || String(pa).localeCompare(String(pb));
+    });
+    let lastStd = '';
+    for (const k of keys) {
+      const std = k.split('.')[0];
+      if (std !== lastStd) {
+        for (const it of introductions?.[`standard-${std}`]?.items || []) out.push({ sectionId: it.sectionId, label: `Standard ${std} introduction` });
+        lastStd = std;
+      }
+      for (const it of buckets[k].narratives || []) out.push({ sectionId: it.sectionId, label: `${k} · ${short(it.heading || '')}` });
+    }
+    return out;
+  }, [buckets, introductions]);
+  const compareNav = useMemo(() => {
+    const index = editingSectionId ? compareOrder.findIndex((x) => x.sectionId === editingSectionId) : -1;
+    return {
+      index,
+      prev: index > 0 ? compareOrder[index - 1] : null,
+      next: index >= 0 && index < compareOrder.length - 1 ? compareOrder[index + 1] : null,
+    };
+  }, [compareOrder, editingSectionId]);
+
   const editItem = useMemo(() => {
     if (!editingSectionId) return null;
     for (const b of Object.values(buckets)) {
@@ -1128,7 +1169,7 @@ function FullReviewStep(): JSX.Element {
               </button>
             </React.Fragment>
           ))}
-          {approvedIds.size > 0 && <> · <span className="text-emerald-700">{approvedIds.size} reviewed</span></>}
+          {approvedIds.size > 0 && <> · <span className="text-emerald-700">{approvedIds.size} approved</span></>}
         </div>
         <div className="flex items-center gap-2">
           {/* Up/down panel navigation — previous / next panel in document order
@@ -1272,6 +1313,7 @@ function FullReviewStep(): JSX.Element {
               onChangeKind={handleChangeKind}
               approvedIds={approvedIds}
               onToggleApproval={toggleApproval}
+              onUnapproveMany={unapproveMany}
               onApproveAll={approveAll}
               onClearApprovals={clearApprovals}
               onAppendUnplacedToSpec={handleAppendUnplacedToSpec}
@@ -1405,6 +1447,13 @@ function FullReviewStep(): JSX.Element {
           "Compare" button. Big side-by-side: editable imported content next to
           the source document. Replaces the old narrow right-pane editor. */}
       <CompareEditOverlay
+        prevLabel={compareNav.prev?.label ?? null}
+        nextLabel={compareNav.next?.label ?? null}
+        positionLabel={compareNav.index >= 0 ? `${compareNav.index + 1} of ${compareOrder.length}` : null}
+        onNavigate={(dir) => {
+          const target = dir < 0 ? compareNav.prev : compareNav.next;
+          if (target) handleEditStart(target.sectionId);
+        }}
         open={!!editingSectionId && !!editItem}
         sectionId={editingSectionId}
         heading={editItem?.heading || ''}

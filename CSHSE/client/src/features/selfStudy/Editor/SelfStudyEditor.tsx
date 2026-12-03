@@ -280,7 +280,13 @@ function AIImportTabButton({
 }) {
   const status = useAIImportStore((s) => s.status);
   const queuePosition = useAIImportStore((s) => s.queuePosition);
-  const tagCount = useAIImportStore((s) => s.tags.length);
+  // Only fragments the AI could NOT place and nobody has handled — the same
+  // count as Review's "Unplaced". (Kennesaw: "what does 50 tags mean?" — it
+  // counted every tag ever imported, placed or discarded, while Review said 0.)
+  const tagCount = useAIImportStore((s) => {
+    const done = new Set([...(s.discardedIds || []), ...(s.approvedIds || [])]);
+    return s.tags.filter((t) => (!t.suggestedStd || !t.suggestedSpec) && !done.has(t.sectionId)).length;
+  });
   const placeholderCount = useAIImportStore((s) => s.placeholderSections.length);
   // CR-043 follow-on bug fix — when the user clicks the Importer Wizard
   // toolbar button while the store still holds a completed import's
@@ -304,7 +310,7 @@ function AIImportTabButton({
   } else if (status === 'failed' || status === 'canceled') {
     badge = { text: status, cls: 'bg-red-100 text-red-800' };
   } else if (tagCount > 0) {
-    badge = { text: `${tagCount} tag${tagCount === 1 ? '' : 's'}`, cls: 'bg-amber-100 text-amber-800' };
+    badge = { text: `${tagCount} unplaced`, cls: 'bg-amber-100 text-amber-800' };
   } else if (placeholderCount > 0) {
     badge = { text: `${placeholderCount} unanswered`, cls: 'bg-yellow-100 text-yellow-800' };
   }
@@ -3192,7 +3198,10 @@ export function SelfStudyEditor({ submissionId, userRole = 'program_coordinator'
                 <ReviewSurface
                   submissionId={submissionId}
                   onClose={() => setActiveView('standards')}
-                  onOpenFileLibrary={() => setActiveView('files')}
+                  onOpenFileLibrary={(f) => {
+                    if (f === 'unassigned') setFileLibraryFilter('unassigned');
+                    setActiveView('files');
+                  }}
                 />
               </SurfaceErrorBoundary>
             </main>

@@ -8,6 +8,8 @@
  *   - "Unplaced": items the matcher couldn't assign to any spec
  *   - "Unwritten": placeholder template sections (template format only)
  */
+import { isCvDoc } from './evidenceDocKinds';
+import { useLinkedSyllabi } from './useLinkedSyllabi';
 import React, { useMemo, useState } from 'react';
 import { scrollInPanel, resetHiddenFrames } from '../../../../../lib/scrollInPanel';
 import { Search, AlertTriangle, FileText, BookOpen, User, FileBox } from 'lucide-react';
@@ -230,10 +232,15 @@ export function SpecRail({
     () => (evidenceDocs || []).filter((d) => d.docSubKind === 'syllabus').length,
     [evidenceDocs]
   );
+  // Faculty CV FILES uploaded alongside the self-study (bulk upload marks
+  // every file a "paper") — counted under CVs, not Papers (Kennesaw: "CVs 0").
+  const cvDocCount = useMemo(() => (evidenceDocs || []).filter((d) => isCvDoc(d as any)).length, [evidenceDocs]);
   const paperCount = useMemo(
-    () => (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus').length,
+    () => (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus' && !isCvDoc(d as any)).length,
     [evidenceDocs]
   );
+  const cvCount = (cvs?.length || 0) + cvDocCount;
+  const linkedSyllabi = useLinkedSyllabi(submissionId).data || [];
 
   // Group buckets by standard for the rail's accordion structure.
   const byStandard = useMemo(() => {
@@ -361,9 +368,9 @@ export function SpecRail({
                 aria-selected={selectedKey === CVS_KEY}
                 onClick={() => onSelect(CVS_KEY)}
                 title={
-                  cvs && cvs.length > 0
-                    ? `${cvs.length} faculty CV(s) detected — review + reassign to spec or Discard`
-                    : 'Faculty CVs detected by the cv_detector during parse. No CVs detected in this import yet.'
+                  cvCount > 0
+                    ? `${cvCount} faculty CV${cvCount === 1 ? '' : 's'} — from your self-study and the CV files you uploaded`
+                    : 'Faculty CVs — none found in your self-study or uploaded files yet.'
                 }
                 className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm ${
                   selectedKey === CVS_KEY
@@ -377,12 +384,12 @@ export function SpecRail({
                 </span>
                 <span
                   className={`rounded px-1.5 text-xs ${
-                    cvs && cvs.length > 0
+                    cvCount > 0
                       ? 'bg-cshse-200 text-cshse-800'
                       : 'bg-gray-100 text-gray-500'
                   }`}
                 >
-                  {(cvs && cvs.length) || 0}
+                  {cvCount}
                 </span>
               </button>
             </li>
@@ -395,8 +402,8 @@ export function SpecRail({
                 aria-selected={selectedKey === SYLLABI_KEY}
                 onClick={() => onSelect(SYLLABI_KEY)}
                 title={
-                  syllabusCount > 0
-                    ? `${syllabusCount} course syllab${syllabusCount === 1 ? 'us' : 'i'} detected`
+                  syllabusCount + linkedSyllabi.length > 0
+                    ? `${syllabusCount + linkedSyllabi.length} course syllab${syllabusCount === 1 ? 'us' : 'i'} detected`
                     : 'Course syllabi detected by appendix_paper_detector during parse. None detected in this import yet.'
                 }
                 className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm ${

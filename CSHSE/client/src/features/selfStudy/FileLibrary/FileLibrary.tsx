@@ -710,6 +710,11 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
               if (!ai.standardCode) return null;
               return (
                 <p className="mt-1 text-[11px] text-purple-800 whitespace-normal" data-testid={`ai-pick-${item._id}`}>
+                  <span className="mr-1 font-medium text-amber-800" data-testid={`why-unfiled-${item._id}`}>
+                    {pct !== null && pct < 75
+                      ? `Not filed automatically — the AI is only ${pct}% sure where it belongs.`
+                      : 'Not filed yet — the AI has a confident suggestion; Accept to file it.'}
+                  </span>
                   <Sparkles className="w-3 h-3 inline-block mr-1 -mt-0.5" />
                   AI suggests <span className="font-semibold">{ai.standardCode}{ai.specCode ? `.${ai.specCode}` : ''}</span>
                   {pct !== null && <span className={pct >= 75 ? 'text-emerald-700' : pct >= 50 ? 'text-amber-700' : 'text-gray-500'}> ({pct}%)</span>}

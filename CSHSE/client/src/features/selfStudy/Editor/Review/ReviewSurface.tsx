@@ -22,6 +22,7 @@
  *   3. Render the existing ReviewStep — its UI works against the same
  *      store keys.
  */
+import { isUnassignedFile } from '../../FileLibrary/FileLibrary';
 import React, { useEffect, useState } from 'react';
 import { ReviewStep } from '../AIImport/steps/ReviewStep';
 import { useAIImportStore } from '../../../../store/aiImportStore';
@@ -31,7 +32,8 @@ export interface ReviewSurfaceProps {
   submissionId: string;
   onClose: () => void;
   /** Jump to the Supporting File Library view (for the new-files banner). */
-  onOpenFileLibrary?: () => void;
+  /** Open the File Library — 'unassigned' lands on just the files not yet filed. */
+  onOpenFileLibrary?: (filter?: 'all' | 'unassigned') => void;
 }
 
 interface RedetectResult {
@@ -66,9 +68,9 @@ export function ReviewSurface({ submissionId, onClose, onOpenFileLibrary }: Revi
         // Report PDF/DOCX carry no standardCode but are NOT stray uploads). They
         // were what made the banner read "2 not yet assigned" indefinitely and
         // the submit gate ignores them, so the count must match.
-        const unassigned = live.filter(
-          (f) => !f.standardCode && !(f.tags || []).some((t: string) => String(t).startsWith('reader-report'))
-        ).length;
+        // THE same definition the File Library + submit gate use (also skips
+        // curriculum matrices — Kennesaw's banner said 18, the Library 16).
+        const unassigned = live.filter((f) => isUnassignedFile(f)).length;
         if (!cancelled) setFileSummary({ total: live.length, recent, unassigned });
       } catch {
         if (!cancelled) setFileSummary(null);
@@ -372,12 +374,27 @@ export function ReviewSurface({ submissionId, onClose, onOpenFileLibrary }: Revi
               <> · <strong>{fileSummary.recent}</strong> uploaded in the last 3 days</>
             )}
             {fileSummary.unassigned > 0 && (
-              <> · <strong>{fileSummary.unassigned}</strong> not yet assigned to a Standard</>
+              <>
+                {' · '}
+                {onOpenFileLibrary ? (
+                  <button
+                    type="button"
+                    data-testid="review-unassigned-link"
+                    onClick={() => onOpenFileLibrary('unassigned')}
+                    className="font-medium text-amber-900 underline decoration-dotted underline-offset-2 hover:text-amber-700"
+                    title="Show only these files, with why each one wasn't filed"
+                  >
+                    <strong>{fileSummary.unassigned}</strong> not yet assigned to a Standard — show them
+                  </button>
+                ) : (
+                  <><strong>{fileSummary.unassigned}</strong> not yet assigned to a Standard</>
+                )}
+              </>
             )}
           </span>
           {onOpenFileLibrary && (
             <button
-              onClick={onOpenFileLibrary}
+              onClick={() => onOpenFileLibrary('all')}
               className="ml-auto rounded border border-amber-300 bg-white px-2.5 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100 whitespace-nowrap"
             >
               Open File Library →

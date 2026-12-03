@@ -61,6 +61,23 @@ export function HoverTooltip({
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Set while a pointer press is in progress so the focus it causes is ignored.
   const pointerDown = useRef(false);
+  const [copied, setCopied] = useState(false);
+  // Kennesaw 2026-12-03: "I can't copy this so I can make the changes." Copy the
+  // whole explanation in one click (also pins the tip so it stays put).
+  const copyText = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch { /* ignore */ }
+      ta.remove();
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  }, [text]);
 
   const place = useCallback(() => {
     const r = triggerRef.current?.getBoundingClientRect();
@@ -188,6 +205,12 @@ export function HoverTooltip({
             data-pinned={pinned ? 'true' : 'false'}
             onMouseEnter={cancelLeave}
             onMouseLeave={scheduleLeave}
+            // Pressing inside the tip (to select text) pins it, so dragging the
+            // selection past its edge doesn't close it mid-select.
+            onMouseDown={() => {
+              cancelLeave();
+              setPinned(true);
+            }}
             style={{
               position: 'fixed',
               top: pos.top,
@@ -197,8 +220,21 @@ export function HoverTooltip({
               transform: pos.below ? undefined : 'translateY(-100%)',
               zIndex: 2000,
             }}
-            className="overflow-y-auto overscroll-contain whitespace-pre-line rounded-md bg-gray-900 px-3 py-2 text-xs leading-snug text-white shadow-xl"
+            className="select-text overflow-y-auto overscroll-contain whitespace-pre-line rounded-md bg-gray-900 px-3 py-2 text-xs leading-snug text-white shadow-xl"
           >
+            <button
+              type="button"
+              data-testid={testId ? `${testId}-tip-copy` : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPinned(true);
+                void copyText();
+              }}
+              title="Copy this explanation"
+              className="float-right ml-2 rounded border border-white/20 px-1.5 text-[11px] leading-5 text-gray-200 hover:bg-white/10 hover:text-white"
+            >
+              {copied ? 'Copied ✓' : 'Copy'}
+            </button>
             {pinned && (
               <button
                 type="button"
@@ -215,7 +251,7 @@ export function HoverTooltip({
             )}
             {text}
             {!pinned && (
-              <span className="mt-1.5 block text-[10px] text-gray-400">{pinHint}</span>
+              <span className="mt-1.5 block text-[10px] text-gray-400">{pinHint} Use Copy to paste it into your document.</span>
             )}
           </div>,
           document.body,

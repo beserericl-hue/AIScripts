@@ -12,7 +12,7 @@
  * the overlay is a fixed layer that simply unmounts on close.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Check, Undo2, Columns } from 'lucide-react';
+import { X, Check, Undo2, Columns, ChevronLeft, ChevronRight } from 'lucide-react';
 import { SourceComparePane } from './SourceComparePane';
 
 interface CompareEditOverlayProps {
@@ -28,6 +28,14 @@ interface CompareEditOverlayProps {
   onSave: (sectionId: string, plain: string, html: string) => void;
   onRevert?: (sectionId: string) => void;
   onClose: () => void;
+  /** Step to the previous / next item without closing (Kennesaw: "I should be
+   *  able to click and see 2b instead of constantly going back"). Edits to the
+   *  current item are saved first. Labels name where the step goes. */
+  prevLabel?: string | null;
+  nextLabel?: string | null;
+  onNavigate?: (dir: -1 | 1) => void;
+  /** "3 of 112" */
+  positionLabel?: string | null;
 }
 
 function escapeHtml(s: string): string {
@@ -45,7 +53,11 @@ export function CompareEditOverlay({
   submissionId,
   onSave,
   onRevert,
-  onClose
+  onClose,
+  prevLabel,
+  nextLabel,
+  onNavigate,
+  positionLabel
 }: CompareEditOverlayProps): JSX.Element | null {
   const editorRef = useRef<HTMLDivElement>(null);
   const leftScrollRef = useRef<HTMLDivElement>(null);
@@ -58,6 +70,8 @@ export function CompareEditOverlay({
   // normalized-text key), and align those two exactly. Falls back to the matched
   // span / percentage only when no text block matches.
   const [syncScroll, setSyncScroll] = useState(false);
+  // What the editor held when this item opened — to tell whether it was edited.
+  const seededHtmlRef = useRef<string>('');
 
   useEffect(() => {
     // Depend on `open` + `sectionId` (not just syncScroll): the panes unmount
@@ -182,6 +196,7 @@ export function CompareEditOverlay({
     if (!open || !sectionId || !editorRef.current) return;
     const seed = htmlSnippet && htmlSnippet.trim() ? htmlSnippet : `<p>${escapeHtml(snippet || '')}</p>`;
     editorRef.current.innerHTML = seed;
+    seededHtmlRef.current = editorRef.current.innerHTML;
     setWordCount((editorRef.current.innerText || '').trim().split(/\s+/).filter(Boolean).length);
     const id = window.setTimeout(() => editorRef.current?.focus(), 30);
     return () => window.clearTimeout(id);
@@ -204,6 +219,14 @@ export function CompareEditOverlay({
     const plain = (editorRef.current?.innerText ?? '').trim();
     onSave(sectionId, plain, html);
     onClose();
+  };
+  const navigate = (dir: -1 | 1) => {
+    if (!onNavigate) return;
+    const html = editorRef.current?.innerHTML ?? '';
+    if (html !== seededHtmlRef.current) {
+      onSave(sectionId, (editorRef.current?.innerText ?? '').trim(), html);
+    }
+    onNavigate(dir);
   };
 
   return (
@@ -228,6 +251,31 @@ export function CompareEditOverlay({
               {heading || '(no heading)'}
             </div>
           </div>
+          {onNavigate && (
+            <div className="flex items-center gap-1" data-testid="compare-nav">
+              <button
+                type="button"
+                data-testid="compare-prev"
+                disabled={!prevLabel}
+                onClick={() => navigate(-1)}
+                title={prevLabel ? `Previous: ${prevLabel}` : 'This is the first item'}
+                className="inline-flex items-center gap-1 rounded border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden /> Previous
+              </button>
+              {positionLabel && <span className="px-1 text-[11px] text-gray-500" data-testid="compare-position">{positionLabel}</span>}
+              <button
+                type="button"
+                data-testid="compare-next"
+                disabled={!nextLabel}
+                onClick={() => navigate(1)}
+                title={nextLabel ? `Next: ${nextLabel} (your edits here are saved first)` : 'This is the last item'}
+                className="inline-flex max-w-[260px] items-center gap-1 rounded border border-cshse-300 bg-cshse-50 px-2.5 py-1.5 text-xs font-medium text-cshse-800 hover:bg-cshse-100 disabled:opacity-40"
+              >
+                <span className="truncate">Next{nextLabel ? `: ${nextLabel}` : ''}</span> <ChevronRight className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
+              </button>
+            </div>
+          )}
           {isEdited && onRevert && (
             <button
               type="button"

@@ -522,6 +522,10 @@ interface AIImportState {
   // local set updates instantly; the DB write means the "Reviewed" marks
   // survive reload / Re-run detectors. No-op persistence in a wizard-only run.
   persistApprovedIds: (ids: string[]) => Promise<boolean>;
+  // Approve (true) or un-approve (false) several items in ONE write, computed
+  // from the CURRENT set (a loop of single toggles over a stale set only ever
+  // changed the last item — "uncheck all" left 19 of 20 approved).
+  setApproval: (ids: string[], approved: boolean) => Promise<boolean>;
   // Autosave the review-rail content (buckets/tags/cvs/evidenceDocs/intros) to
   // the DB so every change persists without waiting for "Apply to editor".
   // No-op in a wizard-only run (no submissionId). Clears `dirty` on success.
@@ -835,6 +839,11 @@ function _clearTransport(): void {
 
 // ---------------------------------------------------------------- store
 
+// Serialized, latest-wins approval writes (see persistApprovedIds).
+let approvalWriteSeq = 0;
+let approvalWritesPending = 0;
+let approvalWriteChain: Promise<unknown> = Promise.resolve();
+
 export const useAIImportStore = create<AIImportState>()(
   persist(
     (set, get) => ({
@@ -912,29 +921,51 @@ export const useAIImportStore = create<AIImportState>()(
         set({ approvedIds: unique }); // optimistic — instant checkmarks
         const { submissionId } = get();
         if (!submissionId) return false; // wizard-only run — nothing to persist
-        try {
-          const res = await api.post(
-            `/api/submissions/${submissionId}/review/set-approved`,
-            { approvedIds: unique }
-          );
-          // Mirror the server's authoritative set (also drops any discards it
-          // cleared).
-          if (Array.isArray(res.data?.approvedIds)) {
-            set({ approvedIds: res.data.approvedIds });
+        // Kennesaw 2026-12-03 — "I unchecked it and it checked itself again."
+        // Approval writes are LATEST-WINS and serialized: an older in-flight
+        // write (or a background state reload) must never put back a set the
+        // coordinator has since changed. Each write carries a sequence number;
+        // only the newest one may mirror the server's answer, and writes go out
+        // one at a time so the server always ends on the newest set.
+        const seq = ++approvalWriteSeq;
+        approvalWritesPending += 1;
+        const run = async (): Promise<boolean> => {
+          // A newer write is already queued — this one is obsolete; skip it.
+          if (seq !== approvalWriteSeq) return true;
+          try {
+            const res = await api.post(
+              `/api/submissions/${submissionId}/review/set-approved`,
+              { approvedIds: get().approvedIds }
+            );
+            // Mirror the server's authoritative set (also drops any discards it
+            // cleared) — only when no newer change happened meanwhile.
+            if (seq === approvalWriteSeq && Array.isArray(res.data?.approvedIds)) {
+              set({ approvedIds: res.data.approvedIds });
+            }
+            // set-approved ALSO materializes the approved text into the editor;
+            // bump a counter so SelfStudyEditor refetches the submission.
+            set({ reviewMaterializedAt: (get().reviewMaterializedAt || 0) + 1 });
+            return true;
+          } catch (err) {
+            console.warn('[set-approved] persist failed:', err);
+            return false;
           }
-          // 2026-06-07 (user-reported) — set-approved ALSO materializes the
-          // approved text into Submission.narratives server-side. The Standards
-          // editor reads that via the react-query ['submission'] cache, which the
-          // Zustand store can't touch directly. Bump a counter so the editor
-          // shell (SelfStudyEditor) can subscribe and invalidate/refetch the
-          // submission the moment materialization lands — otherwise approved
-          // items only appear after a hard reload.
-          set({ reviewMaterializedAt: (get().reviewMaterializedAt || 0) + 1 });
-          return true;
-        } catch (err) {
-          console.warn('[set-approved] persist failed:', err);
-          return false;
+        };
+        const p = approvalWriteChain.then(run, run);
+        approvalWriteChain = p.catch(() => false);
+        try {
+          return await p;
+        } finally {
+          approvalWritesPending -= 1;
         }
+      },
+      setApproval: (ids, approved) => {
+        const cur = new Set(get().approvedIds || []);
+        for (const id of ids) {
+          if (approved) cur.add(id);
+          else cur.delete(id);
+        }
+        return get().persistApprovedIds(Array.from(cur));
       },
       setIntroductions: (introductions) => set({ introductions, dirty: true }),
       setEvidenceDocs: (docs) => set({ evidenceDocs: docs, dirty: true }),
@@ -1511,7 +1542,9 @@ export const useAIImportStore = create<AIImportState>()(
               coverageReport: state.coverageReport ?? get().coverageReport,
               resolvedMissingFragmentIds:
                 state.resolvedMissingFragmentIds ?? get().resolvedMissingFragmentIds,
-              approvedIds: state.approvedIds || [],
+              // An approval write still in flight is NEWER than this snapshot —
+              // keep the local set (else an unchecked box re-checks itself).
+              approvedIds: approvalWritesPending > 0 ? get().approvedIds : (state.approvedIds || []),
               discardedIds: state.discardedIds || [],
               importId: derivedImportId ?? current.importId,
               // The store is now loaded FOR this submission — autosave may write.
