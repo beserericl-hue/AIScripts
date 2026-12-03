@@ -405,7 +405,7 @@ export function SpecRail({
                 onClick={() => onSelect(SYLLABI_KEY)}
                 title={
                   syllabusCount + linkedSyllabi.length > 0
-                    ? `${syllabusCount + linkedSyllabi.length} course syllab${syllabusCount === 1 ? 'us' : 'i'} detected`
+                    ? `${syllabusCount} syllabus file${syllabusCount === 1 ? '' : 's'} + ${linkedSyllabi.length} syllabus web link${linkedSyllabi.length === 1 ? '' : 's'} read from your links document`
                     : 'Course syllabi detected by appendix_paper_detector during parse. None detected in this import yet.'
                 }
                 className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm ${
@@ -420,12 +420,12 @@ export function SpecRail({
                 </span>
                 <span
                   className={`rounded px-1.5 text-xs ${
-                    syllabusCount > 0
+                    syllabusCount + linkedSyllabi.length > 0
                       ? 'bg-cshse-200 text-cshse-800'
                       : 'bg-gray-100 text-gray-500'
                   }`}
                 >
-                  {syllabusCount}
+                  {syllabusCount + linkedSyllabi.length}
                 </span>
               </button>
             </li>

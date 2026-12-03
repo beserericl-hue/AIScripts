@@ -17,9 +17,9 @@ const TTL = 60_000;
 function load(submissionId: string): Promise<LinkedSyllabus[]> {
   const hit = cache.get(submissionId);
   if (hit && Date.now() - hit.at < TTL) return hit.p;
-  const p = api
-    .get(`/api/submissions/${submissionId}/evidence`)
-    .then((res) => {
+  const p = Promise.resolve()
+    .then(() => api.get(`/api/submissions/${submissionId}/evidence`))
+    .then((res: any) => {
       const list: any[] = (res?.data as any)?.evidence || (Array.isArray(res?.data) ? res.data : []);
       return list
         .filter((e) => !e.isDeleted && (e.tags || []).includes('linked-page'))
