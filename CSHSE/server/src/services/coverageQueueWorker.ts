@@ -17,11 +17,21 @@ const MAX_ATTEMPTS = 3; // a batch the AI service fails on is retried, then drop
 let _ticking = false;
 let _timer: ReturnType<typeof setInterval> | null = null;
 
-export async function processCoverageQueueTick(): Promise<void> {
+/**
+ * `opts` is for tests: the server suite shares one module graph across files
+ * (isolate: false), so a module mock of the reviewer can't replace an import
+ * another file already loaded — the test passes its own assessor instead.
+ */
+export async function processCoverageQueueTick(
+  opts: { onlySubmissionId?: string; assess?: (submissionId: string, keys: string[]) => Promise<unknown> } = {}
+): Promise<void> {
+  const onlySubmissionId = opts.onlySubmissionId;
+  const assess = opts.assess || assessCoverageForKeys;
   if (_ticking) return;
   _ticking = true;
   try {
     const sub: any = await Submission.findOne({
+      ...(onlySubmissionId ? { _id: onlySubmissionId } : {}),
       coverageQueue: { $exists: true, $not: { $size: 0 } },
     }).select('_id coverageQueue coverageQueueAttempts');
     if (!sub) return;
@@ -31,7 +41,7 @@ export async function processCoverageQueueTick(): Promise<void> {
 
     let failed = false;
     try {
-      await assessCoverageForKeys(String(sub._id), batch);
+      await assess(String(sub._id), batch);
     } catch (e: any) {
       failed = true;
       console.warn('[coverageQueueWorker] batch failed:', e?.message || e);

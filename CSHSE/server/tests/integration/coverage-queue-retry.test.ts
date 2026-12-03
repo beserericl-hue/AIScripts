@@ -7,7 +7,6 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import mongoose from 'mongoose';
 
 const assess = vi.fn();
-vi.mock('../../src/controllers/aiReviewController', () => ({ assessCoverageForKeys: (...a: any[]) => assess(...a) }));
 
 import { Submission } from '../../src/models/Submission';
 import { processCoverageQueueTick } from '../../src/services/coverageQueueWorker';
@@ -27,13 +26,13 @@ describe('coverage queue worker', () => {
   it('POSITIVE: a failed batch is retried (moved to the back), then succeeds and the queue completes', async () => {
     const sub = await seed(['20.d', '20.e']);
     assess.mockRejectedValueOnce(new Error('coverage reviewer failed: timeout'));
-    await processCoverageQueueTick();
+    await processCoverageQueueTick({ onlySubmissionId: String(sub._id), assess });
     let s: any = await Submission.findById(sub._id).lean();
     expect(s.coverageQueue).toEqual(['20.d', '20.e']);
     expect(s.coverageQueueAttempts).toEqual({ '20_d': 1, '20_e': 1 });
     expect(s.coverageQueueDoneAt).toBeUndefined();
     assess.mockResolvedValueOnce(2);
-    await processCoverageQueueTick();
+    await processCoverageQueueTick({ onlySubmissionId: String(sub._id), assess });
     s = await Submission.findById(sub._id).lean();
     expect(s.coverageQueue).toEqual([]);
     expect(s.coverageQueueAttempts).toEqual({});
@@ -43,7 +42,7 @@ describe('coverage queue worker', () => {
   it('NEGATIVE: a batch that keeps failing is dropped after 3 attempts (the queue still drains)', async () => {
     const sub = await seed(['1.a']);
     assess.mockRejectedValue(new Error('down'));
-    for (let i = 0; i < 3; i++) await processCoverageQueueTick();
+    for (let i = 0; i < 3; i++) await processCoverageQueueTick({ onlySubmissionId: String(sub._id), assess });
     const s: any = await Submission.findById(sub._id).lean();
     expect(assess).toHaveBeenCalledTimes(3);
     expect(s.coverageQueue).toEqual([]);
