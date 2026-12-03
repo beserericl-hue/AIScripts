@@ -8,6 +8,14 @@ describe('isCvDoc (Kennesaw CV files uploaded as papers)', () => {
     expect(isCvDoc({ title: 'APPENDIX VI Dr. SIDRAH KHAN', extractedText: 'Sidrah Aslam Khan Clinical Assistant Professor' })).toBe(true);
     expect(isCvDoc({ title: 'APPENDIX VI Hans A. Skott-Myhre', extractedText: '' })).toBe(true);
     expect(isCvDoc({ title: 'Some file', extractedText: 'CURRICULUM  VITAE  DARLENE RODRIGUEZ' })).toBe(true);
+    // names that CONTAIN a non-name word are still names
+    expect(isCvDoc({ title: 'APPENDIX VI JORDAN T. EXAMPLE', extractedText: 'Jordan T. Example, Ph.D., LMSW' })).toBe(true);
+    expect(isCvDoc({ title: 'APPENDIX VI Priya Datta', extractedText: 'Priya Datta, MSW' })).toBe(true);
+    expect(isCvDoc({ title: 'APPENDIX VI Riley Sample', extractedText: 'CURRICULUM VITAE Riley Sample, MSW' })).toBe(true);
+  });
+  it('NEGATIVE (Kennesaw files): activities and CITI certificates are not CVs', () => {
+    expect(isCvDoc({ title: 'APPENDIX XII POLICY debate activity', extractedText: 'POLICY & ADVOCACY – IN-CLASS LEGISLATIVE DEBATE' })).toBe(false);
+    expect(isCvDoc({ title: 'APPENDIX XX citiCompletionReport Rani Shine', extractedText: 'COLLABORATIVE INSTITUTIONAL TRAINING INITIATIVE' })).toBe(false);
   });
   it('NEGATIVE: course files, syllabi, data and rubrics are not CVs', () => {
     expect(isCvDoc({ title: 'APPENDIX XVI HS 3110 Movie Critique rubric', extractedText: 'Rubric' })).toBe(false);

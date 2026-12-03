@@ -13,8 +13,12 @@ export type DocLike = {
 };
 
 const CV_TEXT_RE = /\bcurriculum\s+vitae?\b/i;
-const NOT_A_NAME_RE =
-  /\d|syllab|course|lecture|rubric|exam|quiz|report|survey|minutes|policy|handbook|manual|data|plan|form|map|chart|table|matrix|assessment|evaluation|program|standard|appendix|links?|sample|paper|ppt|week|unit|module|agenda|letter|catalog|student|faculty|advisory|board|enrollment|internship|seminar|presentation|guide|template|summary|overview|list|schedule|certificate|transcript|citi|outcome|education|alumni|gender|term|academic|demographic|graduat|retention|transfer|\b(?:and|of|the|for|in|on|to|by|with|at)\b/i;
+// Stems matched at WORD STARTS ("policy", "citiCompletion…"), plus a few whole
+// words — never inside a word: "Datta", "Termini", "Mapp", "Example" are names.
+const NOT_A_NAME_STEM_RE =
+  /\d|\b(?:syllab|course|lecture|rubric|quiz|report|survey|minute|polic|handbook|manual|chart|table|matrix|assessment|evaluation|program|standard|appendix|paper|ppt|week|module|agenda|letter|catalog|student|faculty|advisory|board|enrollment|internship|seminar|presentation|guide|template|summar|overview|schedule|certificat|transcript|citi|outcome|education|alumni|gender|academic|demographic|graduat|retention|transfer|debate|activit|completion)/i;
+const NOT_A_NAME_WORD_RE = /\b(?:exams?|data|plans?|forms?|maps?|links?|samples?|units?|list|term|and|of|the|for|in|on|to|by|with|at)\b/i;
+const NOT_A_NAME_RE = { test: (s: string) => NOT_A_NAME_STEM_RE.test(s) || NOT_A_NAME_WORD_RE.test(s) };
 
 /** The file's own name without "APPENDIX XII " / extension / "(2)" noise. */
 export function docBaseName(d: DocLike): string {
