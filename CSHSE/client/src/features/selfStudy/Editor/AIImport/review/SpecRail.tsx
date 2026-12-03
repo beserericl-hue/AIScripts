@@ -9,6 +9,7 @@
  *   - "Unwritten": placeholder template sections (template format only)
  */
 import { isCvDoc } from './evidenceDocKinds';
+import { useAIImportStore } from '../../../../../store/aiImportStore';
 import { useLinkedSyllabi } from './useLinkedSyllabi';
 import React, { useMemo, useState } from 'react';
 import { scrollInPanel, resetHiddenFrames } from '../../../../../lib/scrollInPanel';
@@ -240,7 +241,8 @@ export function SpecRail({
     [evidenceDocs]
   );
   const cvCount = (cvs?.length || 0) + cvDocCount;
-  const linkedSyllabi = useLinkedSyllabi(submissionId).data || [];
+  const storeSubmissionId = useAIImportStore((s) => s.submissionId);
+  const linkedSyllabi = useLinkedSyllabi(submissionId || storeSubmissionId).data || [];
 
   // Group buckets by standard for the rail's accordion structure.
   const byStandard = useMemo(() => {
