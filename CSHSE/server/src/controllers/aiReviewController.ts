@@ -3145,7 +3145,7 @@ export async function fillMissingEvidenceText(req: AuthenticatedRequest, res: Re
       // Keep the review rail's hidden copy in sync for the AI evaluator.
       const state = (submission as any).aiReviewState;
       const d = (state?.evidenceDocs || []).find((x: any) => String(x.fileId || '') === String(ev._id));
-      if (d) { d.extractedText = text.slice(0, 20000); d.summary = d.summary && d.summary !== d.title ? d.summary : text.slice(0, 400); (submission as any).__textDirty = true; }
+      if (d) { d.extractedText = text.slice(0, 20000); d.summary = d.summary && String(d.summary).trim() && d.summary !== d.title ? d.summary : text.slice(0, 400); (submission as any).__textDirty = true; }
     }
   }
   if ((submission as any).__textDirty) {
