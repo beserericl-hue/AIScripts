@@ -27,3 +27,7 @@ python-pptx==1.0.2
 pymupdf==1.24.14
 pytesseract==0.3.13
 Pillow==11.0.0
+# Legacy Word 97-2003 .doc (piece-table reader) and RTF files saved as .doc —
+# faculty CVs are often in these formats.
+olefile==0.47
+striprtf==0.0.26
