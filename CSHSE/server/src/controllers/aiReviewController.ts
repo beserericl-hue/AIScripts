@@ -3086,20 +3086,36 @@ export async function acceptAiPlacements(req: AuthenticatedRequest, res: Respons
  * (metadata.textAttemptedAt), so unreadable formats (.doc/.xls) don't loop.
  * The text is what the AI evaluator and AI placement read.
  */
+/** Last time the AI service's file reader gained a format (legacy Word .doc,
+ *  RTF saved as .doc, OCR of picture-only .docx). Files whose read was tried
+ *  before this are read once more by fill-missing-text. */
+export const TEXT_READER_UPDATED_AT = new Date('2026-12-04T00:00:00Z');
+
+/** The library files fill-missing-text still has to read (exported for tests). */
+export function missingTextFilter(submissionId: any): any {
+  return {
+    submissionId,
+    isDeleted: { $ne: true },
+    isCurrentVersion: { $ne: false },
+    'file.s3Key': { $exists: true, $ne: '' },
+    // Not tried yet — or tried before the reader learned a format (legacy
+    // .doc / RTF, picture-only .docx), so those files get one more read.
+    $or: [
+      { 'metadata.textAttemptedAt': { $exists: false } },
+      { 'metadata.textAttemptedAt': { $lt: TEXT_READER_UPDATED_AT } },
+    ],
+    // No text yet (missing, empty or only blank lines).
+    'metadata.description': { $not: /\S/ },
+    // A curriculum matrix is not part of the self-study — no text is read for it.
+    ...notCurriculumMatrixFilter(),
+  };
+}
+
 export async function fillMissingEvidenceText(req: AuthenticatedRequest, res: Response): Promise<void> {
   const submission = await _loadOwnedSubmission(req, res);
   if (!submission) return;
   if (!isS3Configured()) { res.status(503).json({ error: 'File storage (S3) is not configured on this server.' }); return; }
-  const q: any = {
-    submissionId: submission._id,
-    isDeleted: { $ne: true },
-    isCurrentVersion: { $ne: false },
-    'file.s3Key': { $exists: true, $ne: '' },
-    'metadata.textAttemptedAt': { $exists: false },
-    $or: [{ 'metadata.description': { $exists: false } }, { 'metadata.description': '' }, { 'metadata.description': null }],
-    // A curriculum matrix is not part of the self-study — no text is read for it.
-    ...notCurriculumMatrixFilter(),
-  };
+  const q: any = missingTextFilter(submission._id);
   const started = Date.now();
   const BUDGET_MS = 60_000;
   const bucketName = process.env.AWS_S3_BUCKET_NAME || '';

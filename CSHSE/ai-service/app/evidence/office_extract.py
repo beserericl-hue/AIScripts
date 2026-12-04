@@ -115,8 +115,13 @@ def extract_text_from_pptx_bytes(data: bytes) -> str:
     return "\n\n".join(out)[:_MAX_TEXT_CHARS]
 
 
-def extract_text_from_docx_bytes(data: bytes) -> str:
-    """DOCX → plain text via mammoth (already used by the import path)."""
+def extract_text_from_docx_bytes(data: bytes, ocr: bool = False) -> str:
+    """DOCX → plain text via mammoth (already used by the import path).
+
+    A .docx whose only content is a picture (a pasted chart or screenshot —
+    e.g. "Percentage of Students Changing Majors") has no text; with ``ocr``
+    its embedded images are read instead.
+    """
     _guard(data, "docx")
     import mammoth
 
@@ -124,21 +129,155 @@ def extract_text_from_docx_bytes(data: bytes) -> str:
         result = mammoth.extract_raw_text(io.BytesIO(data))
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"could not read docx: {exc}") from exc
-    return (result.value or "")[:_MAX_TEXT_CHARS]
+    text = (result.value or "")
+    if ocr and len(re.sub(r"\s+", "", text)) < 40:
+        ocr_text = _ocr_docx_images(data)
+        if ocr_text:
+            text = (text.strip() + "\n\n" + ocr_text).strip()
+    return text[:_MAX_TEXT_CHARS]
 
 
-def _ocr_image_bytes(data: bytes) -> str:
+def _ocr_docx_images(data: bytes, max_images: int = 12) -> str:
+    """OCR the pictures stored inside a .docx (word/media/*)."""
+    import zipfile
+
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except Exception:  # noqa: BLE001
+        return ""
+    names = [n for n in z.namelist() if n.startswith("word/media/") and n.lower().endswith(_IMAGE_EXTS)]
+    out = [_ocr_image_bytes(z.read(n)) for n in sorted(names)[:max_images]]
+    return "\n\n".join(t for t in out if t).strip()
+
+
+# ── Legacy Word 97-2003 (.doc) and RTF ─────────────────────────────────────
+
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def extract_text_from_rtf_bytes(data: bytes) -> str:
+    """RTF → plain text (CVs are often RTF files saved with a .doc name)."""
+    _guard(data, "rtf")
+    from striprtf.striprtf import rtf_to_text
+
+    try:
+        raw = data.decode("latin-1")
+        text = rtf_to_text(raw, errors="ignore")
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"could not read rtf: {exc}") from exc
+    return _tidy(text)[:_MAX_TEXT_CHARS]
+
+
+def extract_text_from_doc_bytes(data: bytes) -> str:
+    """Word 97-2003 binary .doc → plain text, pure Python.
+
+    Reads the document's piece table (the CLX in the table stream) per the
+    [MS-DOC] spec: each piece is either 8-bit cp1252 ("compressed") or UTF-16.
+    Field codes (``\\x13 code \\x14 result \\x15``) keep only their result.
+    """
+    _guard(data, "doc")
+    import struct
+
+    import olefile
+
+    try:
+        ole = olefile.OleFileIO(io.BytesIO(data))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"could not read doc: {exc}") from exc
+    try:
+        if not ole.exists("WordDocument"):
+            raise ValueError("not a Word document (no WordDocument stream)")
+        wd = ole.openstream("WordDocument").read()
+        if len(wd) < 0x01AA:
+            raise ValueError("Word document header too short")
+        flags = struct.unpack_from("<H", wd, 0x0A)[0]
+        if flags & 0x0100:
+            raise ValueError("document is password-protected")
+        table_name = "1Table" if flags & 0x0200 else "0Table"
+        fc_clx, lcb_clx = struct.unpack_from("<II", wd, 0x01A2)
+        text = ""
+        if ole.exists(table_name) and lcb_clx:
+            tbl = ole.openstream(table_name).read()
+            text = _doc_text_from_clx(wd, tbl[fc_clx:fc_clx + lcb_clx])
+        if not text.strip():
+            # Very old / fast-saved files: fall back to the contiguous text run.
+            fc_min, fc_mac = struct.unpack_from("<II", wd, 0x18)
+            if 0 < fc_min < fc_mac <= len(wd):
+                text = wd[fc_min:fc_mac].decode("cp1252", errors="ignore")
+    finally:
+        ole.close()
+    return _tidy(_clean_word_text(text))[:_MAX_TEXT_CHARS]
+
+
+def _doc_text_from_clx(wd: bytes, clx: bytes) -> str:
+    import struct
+
+    i = 0
+    while i < len(clx) and clx[i] == 0x01:  # Prc (property modifiers) — skip
+        cb = struct.unpack_from("<H", clx, i + 1)[0]
+        i += 3 + cb
+    if i >= len(clx) or clx[i] != 0x02:
+        return ""
+    lcb = struct.unpack_from("<I", clx, i + 1)[0]
+    plc = clx[i + 5:i + 5 + lcb]
+    n = (len(plc) - 4) // 12  # (n+1) CPs of 4 bytes + n PCDs of 8 bytes
+    if n <= 0:
+        return ""
+    cps = struct.unpack_from(f"<{n + 1}I", plc, 0)
+    parts: list[str] = []
+    for k in range(n):
+        fc_raw = struct.unpack_from("<I", plc, 4 * (n + 1) + 8 * k + 2)[0]
+        count = cps[k + 1] - cps[k]
+        if count <= 0:
+            continue
+        if fc_raw & 0x40000000:
+            start = (fc_raw & 0x3FFFFFFF) // 2
+            parts.append(wd[start:start + count].decode("cp1252", errors="ignore"))
+        else:
+            parts.append(wd[fc_raw:fc_raw + 2 * count].decode("utf-16-le", errors="ignore"))
+        if sum(len(p) for p in parts) > _MAX_TEXT_CHARS:
+            break
+    return "".join(parts)
+
+
+def _clean_word_text(text: str) -> str:
+    # Field codes: keep the displayed result, drop the instruction.
+    text = re.sub(r"\x13[^\x13\x14\x15]*\x14", "", text)
+    text = re.sub(r"\x13[^\x13\x14\x15]*\x15", "", text)
+    text = text.replace("\x15", "")
+    text = text.replace("\r", "\n").replace("\x07", "\t").replace("\x0b", "\n").replace("\x0c", "\n")
+    text = text.replace("\x1e", "-").replace("\x1f", "")
+    return re.sub(r"[\x00-\x08\x0e-\x1d]", "", text)
+
+
+def _tidy(text: str) -> str:
+    text = re.sub(r"[ \t]+\n", "\n", text or "")
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _ocr_image_bytes(data: bytes, upscale: bool = True) -> str:
     """OCR one image (screenshots of course activities, scanned letters).
-    Returns "" when tesseract / Pillow are unavailable."""
+    Returns "" when tesseract / Pillow are unavailable.
+
+    Screenshots (dashboards, charts pasted into Word) are usually small with
+    ~10px type on colored panels, which tesseract misreads; ``upscale`` reads
+    them in grayscale at up to 3x with auto-contrast (rasterized PDF pages are
+    already at OCR resolution and pass ``upscale=False``)."""
     try:
         import pytesseract
-        from PIL import Image
+        from PIL import Image, ImageOps
     except Exception:  # noqa: BLE001
         return ""
     try:
         img = Image.open(io.BytesIO(data))
         img.load()
-        if img.mode not in ("RGB", "L"):
+        if upscale and img.width and img.width < 2000:
+            factor = max(1, min(3, 3000 // img.width))
+            g = img.convert("L")
+            if factor > 1:
+                g = g.resize((img.width * factor, img.height * factor), Image.LANCZOS)
+            img = ImageOps.autocontrast(g)
+        elif img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
         return (pytesseract.image_to_string(img) or "").strip()[:_MAX_TEXT_CHARS]
     except Exception:  # noqa: BLE001
@@ -161,7 +300,7 @@ def _ocr_pdf_bytes(data: bytes, max_pages: int = 12, dpi: int = 170) -> str:
             if i >= max_pages:
                 break
             try:
-                out.append(_ocr_image_bytes(page.get_pixmap(dpi=dpi).tobytes("png")))
+                out.append(_ocr_image_bytes(page.get_pixmap(dpi=dpi).tobytes("png"), upscale=False))
             except Exception:  # noqa: BLE001
                 continue
     finally:
@@ -196,7 +335,15 @@ def extract_text(data: bytes, *, mime_type: str = "", filename: str = "", ocr: b
     if is_("presentationml", ".pptx"):
         return extract_text_from_pptx_bytes(data)
     if is_("wordprocessingml", ".docx"):
-        return extract_text_from_docx_bytes(data)
+        return extract_text_from_docx_bytes(data, ocr=ocr)
+    # Older Word / RTF — decided by the bytes, since a ".doc" is often RTF.
+    head = (data or b"")[:16]
+    if head.lstrip().startswith(b"{\\rtf"):
+        return extract_text_from_rtf_bytes(data)
+    if head.startswith(_OLE_MAGIC) and (is_("msword", ".doc", ".dot") or not fn):
+        return extract_text_from_doc_bytes(data)
+    if is_("rtf", ".rtf"):
+        return extract_text_from_rtf_bytes(data)
     if is_("pdf", ".pdf"):
         from .pdf_extract import extract_text_from_pdf_bytes
 
