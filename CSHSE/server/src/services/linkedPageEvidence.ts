@@ -9,6 +9,8 @@
  */
 import { SupportingEvidence } from '../models/SupportingEvidence';
 import { indexEvidenceFile } from './evidenceIndexer';
+import { extractFileText } from './cshseAiClient';
+import { isS3Configured } from './s3Service';
 import {
   extractLinkRefs,
   fetchLinkedPageText,
@@ -34,6 +36,38 @@ function sourceText(ev: any): string {
   return String(ev?.metadata?.description || ev?.extractedText || '');
 }
 
+/** Cached copies are capped (extractedText 6,000 chars, description 20,000):
+ *  a links list longer than that would lose its last links, or cut one
+ *  mid-URL ("…simplesyllabus.com/en-US" — Kennesaw HS 4950, 2026-12-04). */
+export function sourceTextMayBeCut(ev: any): boolean {
+  const desc = String(ev?.metadata?.description || '');
+  const ext = String(ev?.extractedText || '');
+  return desc ? desc.length >= 19_900 : ext.length >= 5_900;
+}
+
+async function readFileTextFromStorage(ev: any): Promise<string> {
+  const s3Key = ev?.file?.s3Key;
+  if (!s3Key || !isS3Configured()) return '';
+  const r = await extractFileText({ s3Key, s3Bucket: ev.file.s3Bucket || process.env.AWS_S3_BUCKET_NAME || '', mimeType: ev.file?.mimeType, filename: ev.file?.originalName });
+  return String(r?.text || '');
+}
+
+/** The links document's FULL text: the cached copy, or — when that may be cut
+ *  short — the file read again from storage (and kept for next time). */
+export async function fullLinkListText(ev: any, readFile: (ev: any) => Promise<string> = readFileTextFromStorage): Promise<{ text: string; cut: boolean }> {
+  const known = sourceText(ev);
+  if (!sourceTextMayBeCut(ev)) return { text: known, cut: false };
+  try {
+    const full = await readFile(ev);
+    if (full && full.length > known.length) {
+      await SupportingEvidence.updateOne({ _id: ev._id }, { $set: { 'metadata.description': full.slice(0, 60_000) } }).catch(() => undefined);
+      return { text: full, cut: full.length > 60_000 };
+    }
+    if (full) return { text: known, cut: false };
+  } catch { /* fall through: use the cached copy, minus a cut-off last link */ }
+  return { text: known, cut: true };
+}
+
 export function evidenceName(ev: any): string {
   return String(ev?.file?.originalName || ev?.url?.title || ev?.description || 'file');
 }
@@ -47,11 +81,15 @@ export function isLinkListEvidence(ev: any): boolean {
 
 export async function fetchLinkedPagesForEvidence(
   ev: any,
-  opts: { concurrency?: number; fetchFn?: typeof fetchLinkedPageText; skipIndex?: boolean } = {}
+  opts: { concurrency?: number; fetchFn?: typeof fetchLinkedPageText; skipIndex?: boolean; readFile?: (ev: any) => Promise<string> } = {}
 ): Promise<LinkedPagesResult> {
   const fetchFn = opts.fetchFn || fetchLinkedPageText;
   const name = evidenceName(ev);
-  const refs = extractLinkRefs(sourceText(ev)).filter((r) => !isSkippableUrl(r.url)).slice(0, MAX_LINKS_PER_DOCUMENT);
+  const { text: srcText, cut } = await fullLinkListText(ev, opts.readFile);
+  let refs = extractLinkRefs(srcText).filter((r) => !isSkippableUrl(r.url));
+  // Text still cut short → a link running into the cut is incomplete; skip it.
+  if (cut && refs.length && srcText.trimEnd().endsWith(refs[refs.length - 1].url)) refs = refs.slice(0, -1);
+  refs = refs.slice(0, MAX_LINKS_PER_DOCUMENT);
   const result: LinkedPagesResult = { evidenceId: String(ev._id), fileName: name, links: refs.length, read: 0, failed: [] };
   if (!refs.length) return result;
 
@@ -110,6 +148,12 @@ export async function fetchLinkedPagesForEvidence(
   };
   const toIndex: any[] = [];
   await Promise.all(Array.from({ length: Math.min(opts.concurrency || 4, refs.length) }, () => worker()));
+  // Pages kept earlier for a link this document no longer has (e.g. one read
+  // from a cut-off copy of its text) are removed, so no wrong page lingers.
+  await SupportingEvidence.updateMany(
+    { submissionId: ev.submissionId, tags: fromTag, isDeleted: { $ne: true }, 'url.href': { $nin: refs.map((r) => r.url) } },
+    { $set: { isDeleted: true, deletedAt: new Date() } }
+  ).catch(() => undefined);
   result.indexQueued = toIndex.length;
   if (toIndex.length && !opts.skipIndex) void indexInBackground(String(ev.institutionId), String(ev.submissionId), toIndex);
   return result;

@@ -18,6 +18,7 @@ import { splitReviewStateIntoParts, composeSpecNarrativeHtml } from '../services
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { createHash } from 'crypto';
+import { withoutDeletedFileCards } from '../services/reviewEvidenceDocs';
 import { stripGlyphNames } from '../services/glyphNames';
 
 const contentHash = (s: string) => createHash('sha1').update(s || '').digest('hex');
@@ -234,6 +235,11 @@ export async function getReviewState(req: AuthenticatedRequest, res: Response): 
     // lists of earlier imports or prompts answered elsewhere. Derived on read.
     if (Array.isArray(outState.placeholderSections)) {
       outState.placeholderSections = pruneAnsweredPlaceholders(outState.placeholderSections, outState);
+    }
+    // Files deleted from the File Library no longer show as review cards.
+    if (Array.isArray(outState.evidenceDocs)) {
+      try { outState.evidenceDocs = await withoutDeletedFileCards(outState.evidenceDocs); }
+      catch (e) { console.warn('[review] deleted-file filter failed (non-fatal):', (e as any)?.message); }
     }
   }
   res.json({
