@@ -40,6 +40,7 @@ import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPa
 import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
 import { indexEvidenceFile, indexAllForSubmission } from '../services/evidenceIndexer';
 import { logReviewDecisions, actorFromRequest, describeReviewItems } from '../services/reviewDecisionLog';
+import { AuditLogEntry } from '../models/AuditLogEntry';
 import { signFileAccessToken } from '../services/fileAccessToken';
 import { fixUploadFilename } from '../middleware/utf8Upload';
 import { getLevelStandards, normalizeLevel } from '../data/levelStandards';
@@ -3216,7 +3217,6 @@ export async function getApprovalHistory(req: AuthenticatedRequest, res: Respons
   if (typeof req.query.sectionId === 'string' && req.query.sectionId) q.targetId = req.query.sectionId;
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '200'), 10) || 200, 1), 1000);
   const offset = Math.max(parseInt(String(req.query.offset || '0'), 10) || 0, 0);
-  const { AuditLogEntry } = await import('../models/AuditLogEntry');
   const [entries, total, byUser] = await Promise.all([
     AuditLogEntry.find(q).sort({ timestamp: -1 }).skip(offset).limit(limit).lean(),
     AuditLogEntry.countDocuments(q),
