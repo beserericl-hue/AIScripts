@@ -63,3 +63,33 @@ export async function recordAuditEvent(opts: AuditWriteOptions): Promise<void> {
     console.error('[auditLog] failed to record event', opts.action, err);
   }
 }
+
+/**
+ * Write many entries in one round trip (e.g. an "Approve all" of 300 items).
+ * Same impersonation handling and fail-soft behaviour as recordAuditEvent.
+ */
+export async function recordAuditEvents(list: AuditWriteOptions[]): Promise<void> {
+  if (!list.length) return;
+  try {
+    const ctx = getImpersonationContext();
+    const now = new Date();
+    await AuditLogEntry.insertMany(list.map((opts) => {
+      const c = opts.impersonation ?? ctx;
+      return {
+        action: opts.action,
+        actorId: new mongoose.Types.ObjectId(opts.actor.id),
+        actorRole: opts.actor.role,
+        actorName: opts.actor.name,
+        targetType: opts.targetType,
+        targetId: opts.targetId,
+        submissionId: opts.submissionId ? new mongoose.Types.ObjectId(opts.submissionId) : undefined,
+        payload: opts.payload,
+        reason: opts.reason,
+        impersonation: c ? toImpersonationDoc(c) : undefined,
+        timestamp: now,
+      };
+    }), { ordered: false });
+  } catch (err) {
+    console.error('[auditLog] failed to record events', list[0]?.action, list.length, err);
+  }
+}

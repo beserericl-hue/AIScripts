@@ -45,7 +45,10 @@ function _buildFilter(req: AuthenticatedRequest): { query?: any; error?: string 
     if (!mongoose.Types.ObjectId.isValid(actorId)) {
       return { error: 'actorId is not a valid ObjectId' };
     }
-    q.actorId = new mongoose.Types.ObjectId(actorId);
+    // Indexed by user: the person's own actions, plus anything a superuser
+    // did while impersonating someone (recorded under impersonation.actualUserId).
+    const oid = new mongoose.Types.ObjectId(actorId);
+    q.$or = [{ actorId: oid }, { 'impersonation.actualUserId': oid }];
   }
   const targetId = typeof req.query.targetId === 'string' ? req.query.targetId : undefined;
   if (targetId) q.targetId = targetId;
@@ -169,5 +172,30 @@ export const exportAuditCsv = async (req: AuthenticatedRequest, res: Response) =
   } catch (err) {
     console.error('exportAuditCsv error:', err);
     return res.status(500).json({ error: 'Failed to export audit log' });
+  }
+};
+
+/**
+ * GET /api/admin/audit-log/actors — every user in the log with their entry
+ * count and last activity (same filters as the list, minus actorId). Drives
+ * the Audit trail's "User" picker; served by the { actorId, timestamp } index.
+ */
+export const listAuditActors = async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (!_isElevated(req)) return res.status(403).json({ error: 'Not authorized' });
+    const { actorId: _ignored, ...rest } = req.query as any;
+    const f = _buildFilter({ ...req, query: rest } as any);
+    if (f.error) return res.status(400).json({ error: f.error });
+    const actors = await AuditLogEntry.aggregate([
+      { $match: f.query ?? {} },
+      { $sort: { timestamp: -1 } },
+      { $group: { _id: '$actorId', name: { $first: '$actorName' }, role: { $first: '$actorRole' }, count: { $sum: 1 }, last: { $first: '$timestamp' } } },
+      { $sort: { name: 1 } },
+      { $limit: 1000 },
+    ]);
+    return res.json({ actors: actors.map((a: any) => ({ actorId: String(a._id), name: a.name, role: a.role, count: a.count, last: a.last })) });
+  } catch (err) {
+    console.error('listAuditActors error:', err);
+    return res.status(500).json({ error: 'Failed to load audit actors' });
   }
 };

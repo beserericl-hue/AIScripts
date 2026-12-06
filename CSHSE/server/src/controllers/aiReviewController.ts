@@ -39,6 +39,7 @@ import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStanda
 import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPagesResult, LINKED_PAGE_TAG } from '../services/linkedPageEvidence';
 import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
 import { indexEvidenceFile, indexAllForSubmission } from '../services/evidenceIndexer';
+import { logReviewDecisions, actorFromRequest, describeReviewItems } from '../services/reviewDecisionLog';
 import { signFileAccessToken } from '../services/fileAccessToken';
 import { fixUploadFilename } from '../middleware/utf8Upload';
 import { getLevelStandards, normalizeLevel } from '../data/levelStandards';
@@ -299,6 +300,7 @@ export async function approveItem(req: AuthenticatedRequest, res: Response): Pro
     res.status(409).json({ error: 'aiReviewState is empty' });
     return;
   }
+  const _before = { approvedIds: [...(state.approvedIds || [])], discardedIds: [...(state.discardedIds || [])] };
   state.approvedIds = (state.approvedIds || []).filter((id: string) => id !== sectionId);
   if (approved !== false) {
     state.approvedIds.push(sectionId);
@@ -307,6 +309,7 @@ export async function approveItem(req: AuthenticatedRequest, res: Response): Pro
   }
   state.lastUpdatedAt = new Date();
   await persistAiReviewState(submission, state);
+  await logReviewDecisions({ actor: actorFromRequest(req), submissionId: String(submission._id), state, before: _before, after: { approvedIds: state.approvedIds, discardedIds: state.discardedIds }, via: 'approve' });
   res.json({ ok: true, approvedIds: state.approvedIds });
 }
 
@@ -324,6 +327,7 @@ export async function discardItem(req: AuthenticatedRequest, res: Response): Pro
     res.status(409).json({ error: 'aiReviewState is empty' });
     return;
   }
+  const _before = { approvedIds: [...(state.approvedIds || [])], discardedIds: [...(state.discardedIds || [])] };
   state.discardedIds = (state.discardedIds || []).filter((id: string) => id !== sectionId);
   if (discarded !== false) {
     state.discardedIds.push(sectionId);
@@ -331,6 +335,7 @@ export async function discardItem(req: AuthenticatedRequest, res: Response): Pro
   }
   state.lastUpdatedAt = new Date();
   await persistAiReviewState(submission, state);
+  await logReviewDecisions({ actor: actorFromRequest(req), submissionId: String(submission._id), state, before: _before, after: { approvedIds: state.approvedIds, discardedIds: state.discardedIds }, via: 'discard' });
   res.json({ ok: true, discardedIds: state.discardedIds });
 }
 
@@ -373,12 +378,16 @@ export async function clearItem(req: AuthenticatedRequest, res: Response): Promi
     if (!ib) continue;
     ib.items = (ib.items || []).filter((it: any) => it.sectionId !== sectionId);
   }
+  const _before = { approvedIds: [...(state.approvedIds || [])], discardedIds: [...(state.discardedIds || [])] };
+  const _items = describeReviewItems(state);
   state.approvedIds = (state.approvedIds || []).filter((id: string) => id !== sectionId);
   state.discardedIds = (state.discardedIds || []).filter((id: string) => id !== sectionId);
   delete (state.itemSources || {})[sectionId];
   state.lastUpdatedAt = new Date();
 
   await persistAiReviewState(submission, state);
+  // The item is gone from the state now — describe it from the pre-removal copy.
+  await logReviewDecisions({ actor: actorFromRequest(req), submissionId: String(submission._id), state, before: _before, after: { approvedIds: state.approvedIds, discardedIds: state.discardedIds }, via: 'clear-item', items: _items });
   res.json({ ok: true });
 }
 
@@ -1259,6 +1268,7 @@ export async function setApprovedIds(req: AuthenticatedRequest, res: Response): 
     return;
   }
   const clean = [...new Set(approvedIds.filter((x: unknown) => typeof x === 'string'))];
+  const _before = { approvedIds: [...(state.approvedIds || [])], discardedIds: [...(state.discardedIds || [])] };
   state.approvedIds = clean;
   // Approving overrides a prior discard for the same id.
   state.discardedIds = (state.discardedIds || []).filter((id: string) => !clean.includes(id));
@@ -1282,6 +1292,7 @@ export async function setApprovedIds(req: AuthenticatedRequest, res: Response): 
   (submission as any).unmarkModified('aiReviewState');
   await submission.save();
   await Submission.updateOne({ _id: submission._id }, { $set: approvalFields });
+  await logReviewDecisions({ actor: actorFromRequest(req), submissionId: String(submission._id), state, before: _before, after: { approvedIds: state.approvedIds, discardedIds: state.discardedIds } });
   // 2026-06-09 — instead of synchronously evaluating up to 24 specs (which left
   // the rest un-evaluated), ENQUEUE every affected spec for background AI
   // evaluation. The worker drains the queue in batches so "Approve all" runs the
@@ -1542,6 +1553,7 @@ export async function finishReview(req: AuthenticatedRequest, res: Response): Pr
     res.status(409).json({ error: 'aiReviewState is empty' });
     return;
   }
+  const _before = { approvedIds: [...(state.approvedIds || [])], discardedIds: [...(state.discardedIds || [])] };
   const approved = new Set<string>(state.approvedIds || []);
   const discarded = new Set<string>(state.discardedIds || []);
   let newlyDiscarded = 0;
@@ -1554,6 +1566,7 @@ export async function finishReview(req: AuthenticatedRequest, res: Response): Pr
   state.discardedIds = Array.from(discarded);
   state.lastUpdatedAt = new Date();
   await persistAiReviewState(submission, state);
+  await logReviewDecisions({ actor: actorFromRequest(req), submissionId: String(submission._id), state, before: _before, after: { approvedIds: state.approvedIds, discardedIds: state.discardedIds }, via: 'finish-review' });
   res.json({ ok: true, discardedIds: state.discardedIds, newlyDiscarded });
 }
 
@@ -3181,4 +3194,53 @@ export async function fillMissingEvidenceText(req: AuthenticatedRequest, res: Re
   }
   const remaining = await SupportingEvidence.countDocuments(q);
   res.json({ ok: true, processed, filled, remaining, filledNames });
+}
+
+/**
+ * GET /api/submissions/:submissionId/review/approval-history
+ *   ?userId=<id>  only that user's decisions   ?sectionId=<id>  one item's history
+ *   ?limit (≤1000) &offset
+ * The self-study's Review decisions (approved / un-approved / set aside /
+ * restored), newest first, plus a per-user summary. Same access as the Review.
+ */
+export async function getApprovalHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const submission = await _loadOwnedSubmission(req, res);
+  if (!submission) return;
+  const q: any = { submissionId: submission._id, action: { $in: ['review.approved', 'review.unapproved', 'review.discarded', 'review.undiscarded'] } };
+  const userId = typeof req.query.userId === 'string' ? req.query.userId : '';
+  if (userId) {
+    if (!mongoose.Types.ObjectId.isValid(userId)) { res.status(400).json({ error: 'userId is not a valid id' }); return; }
+    const oid = new mongoose.Types.ObjectId(userId);
+    q.$or = [{ actorId: oid }, { 'impersonation.actualUserId': oid }];
+  }
+  if (typeof req.query.sectionId === 'string' && req.query.sectionId) q.targetId = req.query.sectionId;
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit || '200'), 10) || 200, 1), 1000);
+  const offset = Math.max(parseInt(String(req.query.offset || '0'), 10) || 0, 0);
+  const { AuditLogEntry } = await import('../models/AuditLogEntry');
+  const [entries, total, byUser] = await Promise.all([
+    AuditLogEntry.find(q).sort({ timestamp: -1 }).skip(offset).limit(limit).lean(),
+    AuditLogEntry.countDocuments(q),
+    AuditLogEntry.aggregate([
+      { $match: { submissionId: submission._id, action: q.action } },
+      { $sort: { timestamp: -1 } },
+      { $group: { _id: { actorId: '$actorId', action: '$action' }, name: { $first: '$actorName' }, role: { $first: '$actorRole' }, n: { $sum: 1 }, last: { $first: '$timestamp' } } },
+    ]),
+  ]);
+  const users = new Map<string, any>();
+  for (const g of byUser as any[]) {
+    const id = String(g._id.actorId);
+    const u = users.get(id) || { userId: id, name: g.name, role: g.role, approved: 0, unapproved: 0, discarded: 0, undiscarded: 0, last: g.last };
+    u[String(g._id.action).replace('review.', '')] = g.n;
+    if (g.last > u.last) u.last = g.last;
+    users.set(id, u);
+  }
+  res.json({
+    total, limit, offset,
+    users: [...users.values()].sort((a, b) => +new Date(b.last) - +new Date(a.last)),
+    entries: entries.map((e: any) => ({
+      at: e.timestamp, action: e.action, userId: String(e.actorId), user: e.actorName, role: e.actorRole,
+      sectionId: e.targetId, ...(e.payload || {}),
+      ...(e.impersonation ? { impersonatedBy: e.impersonation.actualName } : {}),
+    })),
+  });
 }
