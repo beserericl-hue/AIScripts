@@ -680,11 +680,27 @@ export async function saveReviewState(req: AuthenticatedRequest, res: Response):
   // stale narratives snapshot clobbered the just-written narratives (lost
   // update — exactly what wiped Standard 2). Write ONLY aiReviewState with an
   // atomic $set so narratives (and every other field) are never touched.
+  //
+  // Kennesaw 2026-12-06 — and it must not write the WHOLE aiReviewState either:
+  // that snapshot also carries approvedIds. An edit's autosave that was still
+  // running when the coordinator clicked Approve landed after set-approved and
+  // put the old approved set back (10.b, 13.f, 21.j — each edited, approved,
+  // then silently un-approved and missing from the Standards tab). Write only
+  // the content fields this request carries; approvals belong to set-approved.
   const plainState =
     typeof (state as any)?.toObject === 'function' ? (state as any).toObject() : state;
+  const hadState = !!(await Submission.exists({ _id: submission._id, aiReviewState: { $type: 'object' } }));
+  const contentFields: Record<string, unknown> = {
+    'aiReviewState.ownerSubmissionId': plainState.ownerSubmissionId,
+    'aiReviewState.ownerInstitutionId': plainState.ownerInstitutionId,
+    'aiReviewState.lastUpdatedAt': plainState.lastUpdatedAt,
+  };
+  for (const f of SAVEABLE_FIELDS) {
+    if (body[f] !== undefined) contentFields[`aiReviewState.${f}`] = plainState[f];
+  }
   await Submission.updateOne(
     { _id: submission._id },
-    { $set: { aiReviewState: plainState } }
+    { $set: hadState ? contentFields : { aiReviewState: plainState } }
   );
   res.json({ ok: true, saved: touched });
 }
@@ -1254,7 +1270,18 @@ export async function setApprovedIds(req: AuthenticatedRequest, res: Response): 
   // Approving a numbered part's draft (4.a.2 …) approves that part, so the
   // rail's "n/4 parts" and the submit gate follow Review.
   syncPartApprovalsFromReview(submission, req.user?.id);
+  // Write ONLY the review fields approving owns. Saving the whole aiReviewState
+  // (Mixed) from this request's snapshot could put back the Review CONTENT a
+  // concurrent save-state had just written (an edit made right before Approve).
+  const approvalFields = {
+    'aiReviewState.approvedIds': state.approvedIds,
+    'aiReviewState.discardedIds': state.discardedIds,
+    'aiReviewState.lastUpdatedAt': state.lastUpdatedAt,
+    'aiReviewState.materializedHashes': state.materializedHashes || {},
+  };
+  (submission as any).unmarkModified('aiReviewState');
   await submission.save();
+  await Submission.updateOne({ _id: submission._id }, { $set: approvalFields });
   // 2026-06-09 — instead of synchronously evaluating up to 24 specs (which left
   // the rest un-evaluated), ENQUEUE every affected spec for background AI
   // evaluation. The worker drains the queue in batches so "Approve all" runs the

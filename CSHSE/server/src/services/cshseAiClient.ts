@@ -39,6 +39,8 @@ function signOutgoing(body: string): { signature: string } {
 // Default per-call timeout so a stuck ai-service can't hang a caller
 // (e.g. the submit path's section evaluation). Overridable per call.
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** Per-spec AI evaluation (link visits + model call). */
+export const SECTION_EVALUATE_TIMEOUT_MS = 180_000;
 
 async function postSigned<T>(
   path: string,
@@ -215,7 +217,11 @@ export interface SectionEvaluateResponse {
 export async function evaluateSection(
   req: SectionEvaluateRequest
 ): Promise<SectionEvaluateResponse> {
-  const res = await postSigned<SectionEvaluateResponse>('/ai/section/evaluate', req);
+  // The evaluator visits up to 8 cited web pages and then asks the model, so a
+  // link-heavy spec routinely needs more than the 60s default. Kennesaw
+  // (2026-12-06): 82 of 93 specs were left showing "AI evaluation unavailable
+  // (This operation was aborted)" while the ai-service went on to answer 200.
+  const res = await postSigned<SectionEvaluateResponse>('/ai/section/evaluate', req, SECTION_EVALUATE_TIMEOUT_MS);
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`section/evaluate returned HTTP ${res.status}`);
   }
