@@ -16,7 +16,7 @@ const bucket = (std: string, spec: string, it: any) => ({ standardCode: std, spe
 async function seed(pcId: mongoose.Types.ObjectId) {
   return (await Submission.create({
     submissionId: `HIST-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    institutionName: 'History U', programName: 'HS', programLevel: 'bachelors', submitterId: pcId,
+    institutionName: 'History U', institutionId: new mongoose.Types.ObjectId(), programName: 'HS', programLevel: 'bachelors', submitterId: pcId,
     type: 'initial', status: 'in_progress',
     aiReviewState: {
       buckets: { '10.b': bucket('10', 'b', item('n10b', '10b. Describe how students receive this information')), '13.f': bucket('13', 'f', item('n13f', '13f. Constituency building')) },
@@ -106,7 +106,7 @@ describe('Approval history', () => {
   });
 
   it('the log is indexed by user', async () => {
-    await AuditLogEntry.syncIndexes();
+    await AuditLogEntry.createIndexes();
     const names = (await AuditLogEntry.collection.indexes()).map((i: any) => i.name);
     expect(names).toEqual(expect.arrayContaining(['actorId_1_timestamp_-1', 'actorId_1_submissionId_1_timestamp_-1', 'submissionId_1_targetId_1_timestamp_-1']));
   });
