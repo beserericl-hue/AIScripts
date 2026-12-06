@@ -98,7 +98,7 @@ export class ValidationService {
     validationType?: 'auto_save' | 'manual_save' | 'submit';
     /** Optional — the prior ValidationResult being revalidated (link only). */
     previousValidationId?: string;
-  }): Promise<{ result: IValidationResultData; validation: IValidationResult | null; aiUnavailable?: boolean }> {
+  }): Promise<{ result: IValidationResultData; validation: IValidationResult | null; aiUnavailable?: boolean; fromPrior?: boolean }> {
     const { submissionId, standardCode, specCode } = opts;
     const validationType = opts.validationType || 'submit';
 
@@ -326,7 +326,19 @@ export class ValidationService {
           specCode,
           'result.feedback': { $not: AI_UNAVAILABLE_RE },
         }).sort({ validatedAt: -1 });
-        if (lastReal?.result) return { result: lastReal.result, validation: lastReal, aiUnavailable: true };
+        if (lastReal?.result) {
+          // Older outage records would still sit on top of the real verdict
+          // (every "latest result" read sorts by date) — clear them so the
+          // editor, gate and reader report show the real evaluation again.
+          await ValidationResult.deleteMany({
+            submissionId: new mongoose.Types.ObjectId(submissionId),
+            standardCode,
+            specCode,
+            validatedAt: { $gt: lastReal.validatedAt },
+            'result.feedback': AI_UNAVAILABLE_RE,
+          }).catch(() => undefined);
+          return { result: lastReal.result, validation: lastReal, aiUnavailable: true, fromPrior: true };
+        }
       } catch {
         /* fall through to the fail-soft record */
       }

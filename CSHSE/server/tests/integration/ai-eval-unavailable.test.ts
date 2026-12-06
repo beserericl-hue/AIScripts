@@ -60,6 +60,25 @@ describe('validateSection — an AI outage is not a verdict', () => {
     expect(rows.some((r: any) => /unavailable/i.test(r.result.feedback))).toBe(false);
   });
 
+  it('POSITIVE: an older "unavailable" record no longer hides the real verdict, and the status shows it again', async () => {
+    const sub: any = await makeSub(['1.c']);
+    const svc = new ValidationService();
+    vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementationOnce(async (req: any) => verdict('needs_improvement', req) as any);
+    await svc.validateSection({ submissionId: String(sub._id), standardCode: '1', specCode: 'c' });
+    // the pre-fix behaviour left this on top (Kennesaw: 82 specs)
+    await ValidationResult.create({ submissionId: sub._id, standardCode: '1', specCode: 'c', validationType: 'manual_save',
+      validatedAt: new Date(Date.now() + 1000), attemptNumber: 2,
+      result: { status: 'fail', verdict: 'fail', feedback: 'AI evaluation unavailable (This operation was aborted)', rationale: 'AI evaluation unavailable (This operation was aborted)', missingElements: [], suggestions: [] } } as any);
+    await Submission.updateOne({ _id: sub._id }, { $set: { 'standardsStatus.1_c.validationStatus': 'fail', 'standardsStatus.1_c.verdict': 'fail' } });
+    vi.spyOn(cshseAiClient, 'evaluateSection').mockRejectedValue(aborted());
+    await processEvalQueueTick();
+    const latest: any = await ValidationResult.findOne({ submissionId: sub._id, standardCode: '1', specCode: 'c' }).sort({ validatedAt: -1 }).lean();
+    expect(latest.result.feedback).toBe('real needs_improvement');
+    const after: any = await Submission.findById(sub._id).lean();
+    expect(after.standardsStatus['1_c'].verdict).toBe('needs_improvement');
+    expect(after.aiEvalQueue).toEqual(['1.c']); // still retried for a fresh verdict
+  });
+
   it('NEGATIVE: with no earlier verdict it still fail-softs (submit stays usable) and says so', async () => {
     const sub: any = await makeSub();
     vi.spyOn(cshseAiClient, 'evaluateSection').mockRejectedValue(aborted());

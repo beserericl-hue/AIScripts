@@ -86,6 +86,12 @@ export async function processEvalQueueTick(): Promise<void> {
         // The AI could not be reached: not a verdict. Leave the spec's status
         // alone and put it back on the queue (bounded), so it gets a real one.
         if (out?.aiUnavailable) {
+          // Show the spec's last real verdict meanwhile (not a "fail").
+          if (out.fromPrior && out.result) {
+            await svc
+              .updateSubmissionValidationStatus(String(sub._id), std, spec, out.result.status, out.result.verdict)
+              .catch(() => undefined);
+          }
           const id = `${sub._id}:${key}`;
           const n = (aiAttempts.get(id) || 0) + 1;
           if (n < MAX_AI_ATTEMPTS) { aiAttempts.set(id, n); retry.push(key); } else aiAttempts.delete(id);
