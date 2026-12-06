@@ -5,10 +5,10 @@
  * Import Wizard). It replaces the legacy per-standard "Import Document" editor.
  *
  * Flow:
- *   1. Drag/drop OR browse ONE file. It uploads immediately and is auto-retained
- *      as a SupportingEvidence record (this IS "importing the file") — it shows
- *      up in the File Library / EvidencePanel right away (the evidence query is
- *      invalidated). No separate "keep" step.
+ *   1. Drag/drop OR browse files (one, many, or a folder). Each goes through the
+ *      placing bulk importer: filed by its name/appendix citation, given a
+ *      Review card, its text read, and an AI suggestion when unplaced. It shows
+ *      up in the File Library / EvidencePanel right away.
  *   2. The parsed document renders in a preview pane (reuses the same server
  *      parse path as FilePreviewModal — GET /evidence/:id/preview).
  *   3. The PC selects a section (native browser text selection) and pastes it as
@@ -19,7 +19,6 @@
  *          /evidence/:id), appended to any existing summary.
  *      The two targets are independent and non-exclusive.
  *
- * No new server endpoints, no AI — pure reuse of upload / preview / patch.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -52,7 +51,6 @@ const ALLOWED_TYPES = [
   'image/webp',
   'image/tiff',
 ];
-const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 
 interface PreviewResponse {
   previewable: boolean;
@@ -119,12 +117,6 @@ export function ImportFilePanel({
     queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
   };
 
-  const validate = (file: File): string | null => {
-    if (!ALLOWED_TYPES.includes(file.type)) return 'File type not supported.';
-    if (file.size > MAX_FILE_SIZE) return 'File exceeds the 50MB limit.';
-    return null;
-  };
-
   // Several files at once (a folder of appendices): never keep only the first.
   // Send them all through the placing importer, which files each one by its
   // name (Standard 4…, 4.b…, or an appendix the self-study maps to a standard)
@@ -151,6 +143,14 @@ export function ImportFilePanel({
       });
       setBulkRows(out.rows);
       setBulkSkipped(out.skipped);
+      // One file: also open it in the preview so its text can still be pasted
+      // into the specification that is open.
+      const only = entries.length === 1 ? out.rows[0] : undefined;
+      const onlyId = only && !only.error ? (only.fileId || only.duplicateOf) : undefined;
+      if (onlyId) {
+        setImported({ _id: String(onlyId), description: '', originalName: only!.fileName });
+        void loadPreview(String(onlyId));
+      }
       const failedNote = out.failedBatches ? `${out.failedBatches} batch(es) failed — drop those files again to retry. ` : '';
       setBulkStatus(failedNote);
       refreshEvidence();
@@ -181,53 +181,15 @@ export function ImportFilePanel({
   };
   const handleEntries = (entries: EvidenceEntry[]) => {
     if (entries.length === 0) return;
-    // A folder (path has a "/") or several files → the placing bulk importer.
-    if (entries.length > 1 || entries[0].path.includes('/') || /\.url$/i.test(entries[0].file.name)) void handleMany(entries);
-    else void handleFile(entries[0].file);
+    // Every file — one or many — goes through the placing importer, so it is
+    // filed by its name ("APPENDIX III 3 …" → where the self-study cites it),
+    // gets its Review card, its text read and, if unplaced, an AI suggestion.
+    // A single file used to be filed under whatever specification happened to
+    // be open (Kennesaw 2026-12-05: the advisory-committee list landed on 1.a,
+    // so the AI evaluating 3.b never saw it).
+    void handleMany(entries);
   };
   const handleFiles = (list: FileList | File[] | null | undefined) => handleEntries(entriesFromFileList(list));
-
-  const handleFile = async (file: File) => {
-    setBulkRows(null);
-    setError(null);
-    const v = validate(file);
-    if (v) {
-      setError(v);
-      return;
-    }
-    setUploading(true);
-    setImported(null);
-    setPreview(null);
-    setSummary('');
-    setSelected(null);
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      form.append('standardCode', standardCode);
-      if (specCode) form.append('specCode', specCode);
-      form.append('title', file.name);
-      const res = await api.post(
-        `/api/submissions/${submissionId}/evidence/upload`,
-        form,
-        { headers: { 'Content-Type': 'multipart/form-data' } }
-      );
-      const ev = res.data?.evidence;
-      const rec: ImportedEvidence = {
-        _id: ev?._id,
-        description: ev?.description || ev?.metadata?.description || '',
-        originalName: ev?.file?.originalName || file.name,
-      };
-      setImported(rec);
-      setSummary(rec.description || '');
-      // The file is now an imported supporting-evidence record — surface it.
-      refreshEvidence();
-      void loadPreview(rec._id);
-    } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || 'Upload failed.');
-    } finally {
-      setUploading(false);
-    }
-  };
 
   const loadPreview = async (evidenceId: string) => {
     setPreviewLoading(true);

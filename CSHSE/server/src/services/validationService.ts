@@ -20,6 +20,9 @@ import { isS3Configured } from './s3Service';
 // onto the in-process cshse-ai `validateSection` path. The four
 // /api/webhooks/*/callback endpoints for validation no longer exist.
 
+/** Rationale written when cshse-ai could not be reached / timed out. */
+export const AI_UNAVAILABLE_RE = /^AI evaluation unavailable/;
+
 export class ValidationService {
   /**
    * CR-049 Phase 4a — re-evaluate every spec that has narrative content and
@@ -95,7 +98,7 @@ export class ValidationService {
     validationType?: 'auto_save' | 'manual_save' | 'submit';
     /** Optional — the prior ValidationResult being revalidated (link only). */
     previousValidationId?: string;
-  }): Promise<{ result: IValidationResultData; validation: IValidationResult | null }> {
+  }): Promise<{ result: IValidationResultData; validation: IValidationResult | null; aiUnavailable?: boolean }> {
     const { submissionId, standardCode, specCode } = opts;
     const validationType = opts.validationType || 'submit';
 
@@ -275,6 +278,7 @@ export class ValidationService {
     let suggestions: string[] = [];
     let criteriaCoverage: Array<{ criterion: string; met: boolean; note?: string }> = [];
     let scrapedLinks: Array<{ url: string; evaluable: boolean; reason?: string }> = [];
+    let aiUnavailable = false;
     try {
       // All library file names — so the evaluator can honor the "a cited document
       // that EXISTS counts as provided" rule (match narrative mentions to files),
@@ -308,6 +312,24 @@ export class ValidationService {
       // Fail-soft — keep submit usable when cshse-ai is unreachable.
       verdict = 'fail';
       rationale = `AI evaluation unavailable (${err?.message || 'error'})`;
+      aiUnavailable = true;
+    }
+
+    // An AI outage/timeout is not a verdict on the narrative. When this spec
+    // already has a real evaluation, keep showing it (the caller retries)
+    // instead of burying it under an "AI evaluation unavailable … fail".
+    if (aiUnavailable) {
+      try {
+        const lastReal = await ValidationResult.findOne({
+          submissionId: new mongoose.Types.ObjectId(submissionId),
+          standardCode,
+          specCode,
+          'result.feedback': { $not: AI_UNAVAILABLE_RE },
+        }).sort({ validatedAt: -1 });
+        if (lastReal?.result) return { result: lastReal.result, validation: lastReal, aiUnavailable: true };
+      } catch {
+        /* fall through to the fail-soft record */
+      }
     }
 
     // `status` stays binary for the submit gate (only `pass` validates a
@@ -361,7 +383,7 @@ export class ValidationService {
       /* non-fatal */
     }
 
-    return { result, validation: created };
+    return { result, validation: created, ...(aiUnavailable ? { aiUnavailable: true } : {}) };
   }
 
   /**

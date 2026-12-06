@@ -1,8 +1,8 @@
 /**
  * Import file panel — several files at once must never silently keep only the
- * first one (Kennesaw, Oct 2026). Multi-file goes through the placing bulk
- * importer and every file's placement is listed; a single file keeps the
- * preview-and-paste flow.
+ * first one (Kennesaw, Oct 2026). Every file — one or many — goes through the
+ * placing bulk importer and every file's placement is listed; a single file
+ * also opens in the preview for pasting.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -52,15 +52,30 @@ describe('ImportFilePanel — multiple files', () => {
     expect(post.mock.calls[0][0]).toMatch(/review\/bulk-evidence$/);
   });
 
-  it('a single file still goes to the open spec (preview-and-paste flow)', async () => {
-    post.mockResolvedValue({ data: { evidence: { _id: 'e1', file: { originalName: 'One.pdf' } } } });
+  it('a single appendix is filed by its name, not under the open spec — and still opens in the preview', async () => {
+    // Kennesaw 2026-12-05: "APPENDIX III 3 … Advisory Committee Members.docx" dropped alone
+    // with 1.a open was filed under 1.a, so the AI evaluating 3.b never saw it.
+    post.mockImplementation(async (url: string) => (/bulk-evidence$/.test(url)
+      ? { data: { ok: true, count: 1, added: [{ fileName: 'APPENDIX III 3 Human Services Advisory Committee Members.docx', placedStd: '3', placedSpec: 'b', fileId: 'e3' }], skipped: [] } }
+      : { data: {} }));
+    get.mockResolvedValue({ data: { previewable: true, contentType: 'document', html: '<p>HS PROGRAM’S ADVISORY COMMITTEE MEMBERSHIP</p>' } });
+    ui();
+    fireEvent.change(screen.getByTestId('import-file-input'), { target: { files: [pdf('APPENDIX III 3 Human Services Advisory Committee Members.docx')] } });
+    await waitFor(() => expect(screen.getByTestId('bulk-upload-placement-0').textContent).toBe('Filed under Standard 3.b'));
+    expect(post.mock.calls[0][0]).toBe('/api/submissions/sub1/review/bulk-evidence');
+    expect(post.mock.calls.some(([u]: any[]) => /evidence\/upload$/.test(u))).toBe(false); // never the open-spec upload
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/submissions/sub1/evidence/e3/preview'));
+    await waitFor(() => expect(screen.getByText(/ADVISORY COMMITTEE MEMBERSHIP/)).toBeTruthy());
+  });
+
+  it('NEGATIVE: a single file that fails to upload opens no preview', async () => {
+    post.mockImplementation(async (url: string) => (/bulk-evidence$/.test(url)
+      ? { data: { ok: true, count: 0, added: [{ fileName: 'One.pdf', error: 'Could not store the file' }], skipped: [] } }
+      : { data: {} }));
     ui();
     fireEvent.change(screen.getByTestId('import-file-input'), { target: { files: [pdf('One.pdf')] } });
-    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-    const [url, form] = post.mock.calls[0];
-    expect(url).toBe('/api/submissions/sub1/evidence/upload');
-    expect(`${(form as FormData).get('standardCode')}.${(form as FormData).get('specCode')}`).toBe('1.a');
-    expect(screen.queryByTestId('bulk-upload-results')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('bulk-upload-placement-0').textContent).toBe('Not uploaded — Could not store the file'));
+    expect(get).not.toHaveBeenCalledWith(expect.stringMatching(/\/preview$/));
   });
 
   it('a whole-batch rejection shows the error, not a silent success', async () => {

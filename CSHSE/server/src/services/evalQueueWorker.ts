@@ -18,7 +18,15 @@ import { INTRO_STANDARD_CODE } from '../data/introRubric';
 
 const TICK_MS = 4000;
 const BATCH = 3;            // specs evaluated per tick (matches the old CONCURRENCY)
-const PER_CALL_MS = 30_000; // hard cap per spec eval
+// Each tick WAITS for its evaluations to really finish (the AI client has its
+// own per-call timeout). It used to race them against a 30s timer and move on,
+// leaving the abandoned calls running: a large Approve-all then stacked dozens
+// of concurrent evaluations on cshse-ai, each slowed past the client timeout,
+// and every spec ended up "AI evaluation unavailable (This operation was
+// aborted)" (Kennesaw 2026-12-06, 82 of 93 specs).
+/** An AI outage/timeout is retried this many times before the spec is dropped. */
+export const MAX_AI_ATTEMPTS = 3;
+const aiAttempts = new Map<string, number>();
 
 let _ticking = false;
 let _timer: ReturnType<typeof setInterval> | null = null;
@@ -64,19 +72,26 @@ export async function processEvalQueueTick(): Promise<void> {
       return getContent(std, spec).trim().length > 0;
     });
 
+    const retry: string[] = [];
     await Promise.allSettled(
       withContent.map(async (key) => {
         const { std, spec } = parse(key);
-        const out: any = await Promise.race([
-          svc.validateSection({
-            submissionId: String(sub._id),
-            standardCode: std,
-            specCode: spec,
-            narrativeText: getContent(std, spec),
-            validationType: 'manual_save',
-          }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('eval-timeout')), PER_CALL_MS)),
-        ]);
+        const out: any = await svc.validateSection({
+          submissionId: String(sub._id),
+          standardCode: std,
+          specCode: spec,
+          narrativeText: getContent(std, spec),
+          validationType: 'manual_save',
+        });
+        // The AI could not be reached: not a verdict. Leave the spec's status
+        // alone and put it back on the queue (bounded), so it gets a real one.
+        if (out?.aiUnavailable) {
+          const id = `${sub._id}:${key}`;
+          const n = (aiAttempts.get(id) || 0) + 1;
+          if (n < MAX_AI_ATTEMPTS) { aiAttempts.set(id, n); retry.push(key); } else aiAttempts.delete(id);
+          return;
+        }
+        aiAttempts.delete(`${sub._id}:${key}`);
         // Reflect the verdict onto standardsStatus so the editor's validated
         // counter + submit gate update from the QUEUE too (not only the per-spec
         // Validate button) — otherwise a full "Validate All" left the gate stale.
@@ -95,6 +110,9 @@ export async function processEvalQueueTick(): Promise<void> {
       { _id: sub._id },
       { $pull: { aiEvalQueue: { $in: batch } } }
     );
+    if (retry.length) {
+      await Submission.updateOne({ _id: sub._id }, { $addToSet: { aiEvalQueue: { $each: retry } } });
+    }
     // If that drained the queue, stamp completion.
     const after: any = await Submission.findById(sub._id).select('aiEvalQueue status');
     if (after && (after.aiEvalQueue || []).length === 0) {
