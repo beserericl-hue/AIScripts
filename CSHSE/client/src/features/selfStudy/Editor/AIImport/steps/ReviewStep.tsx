@@ -162,13 +162,16 @@ function FullReviewStep(): JSX.Element {
         : rawCvs,
     [rawCvs, reviewSourceFilter]
   );
-  const evidenceDocs = React.useMemo(
-    () =>
-      reviewSourceFilter
-        ? rawEvidenceDocs.filter((e) => (e as any).sourceImportId === reviewSourceFilter)
-        : rawEvidenceDocs,
-    [rawEvidenceDocs, reviewSourceFilter]
-  );
+  // A card the coordinator (or "Finish review") set aside is not listed: an
+  // appendix-list "Approve all" would otherwise approve it again — Kennesaw
+  // 2026-12-06: 70 self-study paragraphs the detector had mistaken for syllabi
+  // were set aside, and "Approve all" on Syllabi turned them into 70 files.
+  const discardedIds = useAIImportStore((s) => s.discardedIds);
+  const evidenceDocs = React.useMemo(() => {
+    const gone = new Set(discardedIds || []);
+    return rawEvidenceDocs.filter((e) =>
+      !gone.has(e.sectionId) && (!reviewSourceFilter || (e as any).sourceImportId === reviewSourceFilter));
+  }, [rawEvidenceDocs, reviewSourceFilter, discardedIds]);
   const placeholderSections = useAIImportStore((s) => s.placeholderSections);
   const selectedSpecKey = useAIImportStore((s) => s.selectedSpecKey);
   const selectedSectionId = useAIImportStore((s) => s.selectedSectionId);
