@@ -6,8 +6,8 @@ import { Loader2, Download, RefreshCw } from 'lucide-react';
 // ---------------------------------------------------------------------------
 // CR-020 / Sprint 7.3 — Admin audit-trail UI.
 //
-// Read-only table over the AuditLogEntry collection.  Filter by action /
-// submissionId / date range. CSV export.
+// Read-only table over the AuditLogEntry collection.  Filter by user /
+// action / submissionId / date range; "Approval history" preset. CSV export.
 //
 // Append-only is a server-side invariant; the UI surfaces no edit
 // affordances at all.
@@ -36,8 +36,19 @@ export interface AuditEntry {
   timestamp: string;
 }
 
+export interface AuditActor {
+  actorId: string;
+  name: string;
+  role: string;
+  count: number;
+}
+
+/** Every Review decision (Approval history). */
+export const APPROVAL_ACTIONS = 'review.approved,review.unapproved,review.discarded,review.undiscarded';
+
 export interface AuditTrailFilter {
   action?: string;
+  actorId?: string;
   submissionId?: string;
   since?: string;
   until?: string;
@@ -53,6 +64,8 @@ export interface AuditTrailViewProps {
   onRefresh: () => void;
   onExport: () => void;
   exporting?: boolean;
+  /** Users in the log (with entry counts) for the User filter. */
+  actors?: AuditActor[];
 }
 
 export function AuditTrailView({
@@ -65,7 +78,9 @@ export function AuditTrailView({
   onRefresh,
   onExport,
   exporting,
+  actors = [],
 }: AuditTrailViewProps): JSX.Element {
+  const approvalsOnly = filter.action === APPROVAL_ACTIONS;
   return (
     <div data-testid="audit-trail" className="mx-auto max-w-6xl p-6">
       <header className="mb-3 border-b border-slate-200 pb-3">
@@ -75,7 +90,36 @@ export function AuditTrailView({
         </p>
       </header>
 
-      <div data-testid="audit-filters" className="mb-3 grid grid-cols-1 gap-2 rounded border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          data-testid="audit-preset-approvals"
+          aria-pressed={approvalsOnly}
+          onClick={() => onChangeFilter({ action: approvalsOnly ? '' : APPROVAL_ACTIONS })}
+          className={`rounded border px-2 py-1 font-medium ${approvalsOnly ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'}`}
+          title="Review decisions: approved, un-approved, set aside, restored — one row per item"
+        >
+          Approval history
+        </button>
+        <span className="text-slate-500">Pick a user to see everything they did, newest first.</span>
+      </div>
+      <div data-testid="audit-filters" className="mb-3 grid grid-cols-1 gap-2 rounded border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-6">
+        <label className="text-xs text-slate-700">
+          User
+          <select
+            data-testid="audit-filter-user"
+            value={filter.actorId || ''}
+            onChange={(e) => onChangeFilter({ actorId: e.target.value })}
+            className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+          >
+            <option value="">All users</option>
+            {actors.map((a) => (
+              <option key={a.actorId} value={a.actorId}>
+                {a.name} ({a.role.replace(/_/g, ' ')}) · {a.count}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="text-xs text-slate-700">
           Action (single or comma-list)
           <input
@@ -231,6 +275,7 @@ export function AuditTrail(): JSX.Element {
       const r = await api.get('/api/admin/audit-log', {
         params: {
           action: filter.action || undefined,
+          actorId: filter.actorId || undefined,
           submissionId: filter.submissionId || undefined,
           since: filter.since || undefined,
           until: filter.until || undefined,
@@ -242,12 +287,30 @@ export function AuditTrail(): JSX.Element {
     refetchOnWindowFocus: false,
   });
 
+  // Users in the log for the current filters (ignoring the user picked).
+  const actorsQuery = useQuery({
+    queryKey: ['audit-log-actors', filter.action, filter.submissionId, filter.since, filter.until],
+    queryFn: async () => {
+      const r = await api.get('/api/admin/audit-log/actors', {
+        params: {
+          action: filter.action || undefined,
+          submissionId: filter.submissionId || undefined,
+          since: filter.since || undefined,
+          until: filter.until || undefined,
+        },
+      });
+      return (r.data?.actors || []) as AuditActor[];
+    },
+    refetchOnWindowFocus: false,
+  });
+
   const onExport = async () => {
     setExporting(true);
     try {
       const r = await api.get('/api/admin/audit-log/export.csv', {
         params: {
           action: filter.action || undefined,
+          actorId: filter.actorId || undefined,
           submissionId: filter.submissionId || undefined,
           since: filter.since || undefined,
           until: filter.until || undefined,
@@ -282,6 +345,7 @@ export function AuditTrail(): JSX.Element {
       onRefresh={() => query.refetch()}
       onExport={onExport}
       exporting={exporting}
+      actors={actorsQuery.data || []}
     />
   );
 }

@@ -34,14 +34,19 @@ export type AuditAction =
   | 'account.locked'
   | 'account.unlocked'
   | 'auth.impersonation_start'      // CR-058 — superuser began impersonating a role / specific user
-  | 'auth.impersonation_stop';     // CR-058 — superuser ended an impersonation session
+  | 'auth.impersonation_stop'      // CR-058 — superuser ended an impersonation session
+  | 'review.approved'              // Approval history — a Review item was approved
+  | 'review.unapproved'            // … an approval was taken back
+  | 'review.discarded'             // … an item was set aside (incl. Finish review)
+  | 'review.undiscarded';          // … a set-aside item was restored
 
 export type AuditTargetType =
   | 'submission'
   | 'standard'
   | 'reader'
   | 'comment'
-  | 'user';
+  | 'user'
+  | 'review_item';
 
 // CR-058 — when an action is taken by a superuser while impersonating, this
 // block records who *really* did it. Absent on ordinary (non-impersonated)
@@ -103,6 +108,14 @@ const AuditLogEntrySchema = new Schema<IAuditLogEntry>(
   },
   { capped: false }
 );
+
+// Indexed by user: "everything this person did, newest first", optionally for
+// one self-study; and "the history of one item" (who approved / un-approved it).
+AuditLogEntrySchema.index({ actorId: 1, timestamp: -1 });
+AuditLogEntrySchema.index({ actorId: 1, submissionId: 1, timestamp: -1 });
+AuditLogEntrySchema.index({ 'impersonation.actualUserId': 1, timestamp: -1 });
+AuditLogEntrySchema.index({ submissionId: 1, targetId: 1, timestamp: -1 });
+AuditLogEntrySchema.index({ submissionId: 1, action: 1, timestamp: -1 });
 
 // Append-only enforcement — block updates + deletes at the model layer.
 // Defence-in-depth: the controller should also never call these, but if

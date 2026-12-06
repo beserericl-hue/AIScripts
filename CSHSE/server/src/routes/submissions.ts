@@ -157,6 +157,7 @@ import {
   setEvidenceDocReferences,
   splitReviewItem,
   setApprovedIds,
+  getApprovalHistory,
   saveReviewState,
   finishReview,
   applyReviewState,
@@ -204,6 +205,7 @@ router.post('/:submissionId/review/evidence-doc-references', submissionLockout, 
 router.post('/:submissionId/review/split-item', submissionLockout, splitReviewItem);
 // Persist the whole approved-id set (Approve / Approve-all / Clear).
 router.post('/:submissionId/review/set-approved', submissionLockout, setApprovedIds);
+router.get('/:submissionId/review/approval-history', getApprovalHistory);
 // Background AI-evaluation queue: "Validate all" enqueues every spec; poll progress.
 router.post('/:submissionId/review/evaluate-all', submissionLockout, evaluateAllSpecs);
 // "Check coverage" — (re)run the AI coverage reviewer over the filled specs so

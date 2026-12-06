@@ -4,7 +4,7 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { AuditTrailView } from './AuditTrail';
+import { AuditTrailView, APPROVAL_ACTIONS } from './AuditTrail';
 import type { AuditEntry } from './AuditTrail';
 
 const handlers = {
@@ -183,5 +183,34 @@ describe('AuditTrailView', () => {
       />
     );
     expect(screen.getByTestId('audit-error')).toHaveTextContent('boom');
+  });
+
+  it('Approval history — the User picker lists each user with their entry count and filters by user', () => {
+    const onChangeFilter = vi.fn();
+    render(
+      <AuditTrailView {...handlers} onChangeFilter={onChangeFilter} entries={[]} total={0} isLoading={false} filter={{}}
+        actors={[{ actorId: 'u1', name: 'Monica Nandan', role: 'program_coordinator', count: 412 }]} />
+    );
+    expect(screen.getByRole('option', { name: 'Monica Nandan (program coordinator) · 412' })).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('audit-filter-user'), { target: { value: 'u1' } });
+    expect(onChangeFilter).toHaveBeenCalledWith({ actorId: 'u1' });
+  });
+
+  it('Approval history preset toggles the review-decision actions on and off', () => {
+    const onChangeFilter = vi.fn();
+    const { rerender } = render(
+      <AuditTrailView {...handlers} onChangeFilter={onChangeFilter} entries={[]} total={0} isLoading={false} filter={{}} />
+    );
+    fireEvent.click(screen.getByTestId('audit-preset-approvals'));
+    expect(onChangeFilter).toHaveBeenLastCalledWith({ action: APPROVAL_ACTIONS });
+    rerender(<AuditTrailView {...handlers} onChangeFilter={onChangeFilter} entries={[]} total={0} isLoading={false} filter={{ action: APPROVAL_ACTIONS }} />);
+    expect(screen.getByTestId('audit-preset-approvals')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('audit-preset-approvals'));
+    expect(onChangeFilter).toHaveBeenLastCalledWith({ action: '' });
+  });
+
+  it('NEGATIVE: with no users in the log the picker offers only "All users"', () => {
+    render(<AuditTrailView {...handlers} entries={[]} total={0} isLoading={false} filter={{}} />);
+    expect(screen.getByTestId('audit-filter-user').querySelectorAll('option')).toHaveLength(1);
   });
 });
