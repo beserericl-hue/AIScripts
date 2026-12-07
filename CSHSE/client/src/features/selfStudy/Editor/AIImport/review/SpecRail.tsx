@@ -36,7 +36,10 @@ export function openPartCard(specKey: string, n: number, onSelect: (key: string)
   onSelect(specKey);
   let tries = 0;
   const find = () => {
-    const el = document.querySelector<HTMLElement>(`[data-section-id$="::part-${n}"]`);
+    // A draft answering several parts at once (16.c.1–4) lists them in data-covers-parts.
+    const el =
+      document.querySelector<HTMLElement>(`[data-covers-parts~="${n}"]`) ||
+      document.querySelector<HTMLElement>(`[data-section-id$="::part-${n}"]`);
     if (el) {
       scrollInPanel(el, { block: 'start' });
       resetHiddenFrames(el);

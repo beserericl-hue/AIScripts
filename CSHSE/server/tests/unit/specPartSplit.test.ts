@@ -6,6 +6,7 @@ import {
   composeSpecNarrativeHtml,
 } from '../../src/services/specPartSplit';
 import { getSpecParts } from '../../src/data/levelStandards';
+import { syncPartApprovalsFromReview } from '../../src/services/specPartApprovals';
 
 const parts4a = getSpecParts('baccalaureate', '4', 'a');
 const parts16c = getSpecParts('baccalaureate', '16', 'c');
@@ -124,5 +125,61 @@ describe('composeSpecNarrativeHtml', () => {
   });
   it('NEGATIVE: specs without parts keep the old merge', () => {
     expect(composeSpecNarrativeHtml([{ html: '<p>a</p>' }, { html: '<p>b</p>' }], '5', 'a')).toBe('<p>a</p>\n<hr class="ai-import-merge"/>\n<p>b</p>');
+  });
+});
+
+// Kennesaw 16.c (2026-12-07): the spec heading itself names parts 1–4
+// ("1. Case Management: (a) Intake Interviewing, (b) Helping Skills, (c) …
+// referrals"), one answer follows, then "16 C.2 Group Facilitation" (part 5) and
+// "16.3 Consultation" (part 6). Rows 16.c.1–4 had no draft to open.
+describe('one answer covering several leading parts', () => {
+  const ksu16c = (heading: string) => ({
+    standardCode: '16',
+    specCode: 'c',
+    narratives: [{
+      sectionId: 'k16c', heading, snippet: 'x', wordCount: 99, confidence: 0.98,
+      htmlSnippet:
+        '<p>See Appendix XIV HS 2400 Interviewing Skills course.</p>' +
+        '<p>16 C.2 Knowledge and Skill Development in Group Facilitation.</p><p>Response</p><p>See Appendix XV.</p>' +
+        '<p>16.3 Knowledge and Skill Development in Use of Consultation.</p><p>Response</p><p>See Appendix XII.</p>',
+    }],
+    evidenceText: [], evidenceFiles: [],
+  });
+  const KSU_HEADING = '16c Knowledge and Skill Development in the following areas: 1. Case Management: (a) Intake Interviewing, (b) Helping Skills, (c) identification and use of appropriate resources and referrals.';
+
+  it('POSITIVE: the intro answer becomes the draft for parts 1–4; the editor gets all four headings; approval ticks all four', () => {
+    expect(parts16c.map((p) => p.n)).toEqual([1, 2, 3, 4, 5, 6]);
+    const { buckets } = splitBucketsIntoParts({ k: ksu16c(KSU_HEADING) }, 'bachelors');
+    const items = buckets.k.narratives;
+    expect(items.map((x: any) => x.partN)).toEqual([1, 5, 6]);
+    expect(items[0].sectionId).toBe('k16c'); // id kept, so existing approvals still apply
+    expect(items[0].coversParts).toEqual([1, 2, 3, 4]);
+    expect(items[0].partIntro).toBe(false);
+
+    const html = composeSpecNarrativeHtml(items.map((x: any) => ({ html: x.htmlSnippet, partN: x.partN, partText: x.partText, coversParts: x.coversParts, coversPartTexts: x.coversPartTexts })), '16', 'c');
+    for (const n of [1, 2, 3, 4, 5, 6]) expect(html).toContain(`<h3>16.c.${n} `);
+    expect(html.indexOf('16.c.4 ')).toBeLessThan(html.indexOf('Interviewing Skills course'));
+
+    const sub: any = { programLevel: 'bachelors', aiReviewState: { buckets, approvedIds: ['k16c'] } };
+    expect(syncPartApprovalsFromReview(sub, 'u1')).toBe(true);
+    expect(Object.keys(sub.specPartApprovals['16_c']).sort()).toEqual(['1', '2', '3', '4']);
+  });
+
+  it('POSITIVE: already-split data (prod) is upgraded on the next load, and stays stable', () => {
+    const first = splitBucketsIntoParts({ k: ksu16c(KSU_HEADING) }, 'bachelors').buckets;
+    // Simulate the pre-fix shape: intro left as partIntro.
+    const old = { k: { ...first.k, narratives: first.k.narratives.map((x: any) => (x.partN === 1 ? { ...x, partN: undefined, coversParts: undefined, coversPartTexts: undefined, partText: undefined, partIntro: true } : x)) } };
+    const r1 = splitBucketsIntoParts(old, 'bachelors');
+    expect(r1.changed).toBe(true);
+    expect(r1.buckets.k.narratives[0].coversParts).toEqual([1, 2, 3, 4]);
+    expect(splitBucketsIntoParts(r1.buckets, 'bachelors').changed).toBe(false);
+  });
+
+  it('NEGATIVE: an intro that does not name the missing parts stays an intro', () => {
+    const { buckets } = splitBucketsIntoParts({ k: ksu16c('16c. Response') }, 'bachelors');
+    const items = buckets.k.narratives;
+    expect(items[0].partIntro).toBe(true);
+    expect(items[0].partN).toBeUndefined();
+    expect(items[0].coversParts).toBeUndefined();
   });
 });

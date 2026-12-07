@@ -171,6 +171,49 @@ export function splitHtmlIntoParts(html: string, std: string, spec: string, part
 
 export const PART_ID_SEP = '::part-';
 
+/** Does `text` name this part (most of its official words appear)? */
+function namesPart(textWords: Set<string>, p: SpecPart): boolean {
+  const pw = Array.from(new Set(contentWords(p.text)));
+  if (!pw.length) return false;
+  const core = Array.from(new Set(contentWords(p.text.split('(')[0])));
+  const score = Math.max(pw.filter((w) => textWords.has(w)).length / pw.length, core.length >= 2 ? core.filter((w) => textWords.has(w)).length / core.length : 0);
+  return score >= 0.6;
+}
+
+/**
+ * The text before the first part heading often IS the answer to the first
+ * part(s): its heading was taken as the spec's own heading. Kennesaw 16.c
+ * "16c Knowledge and Skill Development in: 1. Case Management: (a) Intake
+ * Interviewing, (b) Helping Skills, (c) … referrals" answers catalog parts 1–4
+ * in one block, then "16 C.2 Group Facilitation" (part 5), "16.3 Consultation"
+ * (part 6). Without this, rows 16.c.1–4 had no draft to open. When the intro's
+ * heading (or opening lines) names the missing leading parts, the intro item
+ * becomes the draft for them: `partN` = the first, `coversParts` = all of them.
+ * Mutates `items`; returns true when changed. Idempotent.
+ */
+export function coverLeadingParts(items: any[], parts: SpecPart[]): boolean {
+  const introIdx = items.findIndex((x) => x?.partIntro && !x?.partN);
+  if (introIdx < 0) return false;
+  const have = items.map((x) => x?.partN).filter((n) => typeof n === 'number') as number[];
+  if (!have.length) return false;
+  const first = Math.min(...have);
+  const missing = parts.filter((p) => p.n < first);
+  if (!missing.length) return false;
+  const it = items[introIdx];
+  const words = new Set(contentWords(`${it.heading || ''} ${String(it.snippet || '').slice(0, 600)}`));
+  const named = missing.filter((p) => namesPart(words, p));
+  if (!named.length) return false;
+  items[introIdx] = {
+    ...it,
+    partIntro: false,
+    partN: named[0].n,
+    partText: named[0].text,
+    coversParts: named.map((p) => p.n),
+    coversPartTexts: named.map((p) => p.text),
+  };
+  return true;
+}
+
 /**
  * Split every narrative of every spec-with-parts in a review-state `buckets`
  * object into one item per numbered part. Pure: returns the new buckets and
@@ -224,6 +267,7 @@ export function splitBucketsIntoParts(
       }
       idMap[it.sectionId] = ids;
     }
+    if (coverLeadingParts(next, parts)) touched = true;
     if (touched) {
       // Keep the intro first, then parts in their official order.
       const order = (x: any) => (x?.partN ? x.partN : 0);
@@ -265,19 +309,28 @@ export function splitReviewStateIntoParts(state: any, level: string | null | und
  * then each numbered part under its own "4.a.2 Assessment plan …" heading, in
  * official order — the same rows the Reader Report lists.
  */
-export function composeSpecNarrativeHtml(items: Array<{ html: string; partN?: number; partText?: string }>, std: string, spec: string): string {
+export function composeSpecNarrativeHtml(
+  items: Array<{ html: string; partN?: number; partText?: string; coversParts?: number[]; coversPartTexts?: string[] }>,
+  std: string,
+  spec: string
+): string {
   if (!items.some((i) => i.partN)) return items.map((i) => i.html).join('\n<hr class="ai-import-merge"/>\n');
   const intro = items.filter((i) => !i.partN).map((i) => i.html);
-  const byPart = new Map<number, { text: string; html: string[] }>();
+  const byPart = new Map<number, { heads: Array<[number, string]>; html: string[] }>();
   for (const i of items) {
     if (!i.partN) continue;
-    const e = byPart.get(i.partN) || { text: i.partText || '', html: [] };
+    // One answer covering several parts (16.c.1–4) sits under all their headings.
+    const heads: Array<[number, string]> =
+      Array.isArray(i.coversParts) && i.coversParts.length > 1
+        ? i.coversParts.map((n, k) => [n, i.coversPartTexts?.[k] || ''] as [number, string])
+        : [[i.partN, i.partText || '']];
+    const e = byPart.get(i.partN) || { heads, html: [] };
     e.html.push(i.html);
     byPart.set(i.partN, e);
   }
   const sections = Array.from(byPart.entries())
     .sort((a, z) => a[0] - z[0])
-    .map(([n, e]) => `<h3>${std}.${spec}.${n} ${escapeHtml(e.text)}</h3>\n${e.html.join('\n')}`);
+    .map(([, e]) => `${e.heads.map(([n, t]) => `<h3>${std}.${spec}.${n} ${escapeHtml(t)}</h3>`).join('\n')}\n${e.html.join('\n')}`);
   return [...intro, ...sections].join('\n');
 }
 

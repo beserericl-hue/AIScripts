@@ -56,7 +56,9 @@ export function syncPartApprovalsFromReview(submission: any, userId?: string): b
       seen.add(key);
       if (approved.has(it.sectionId)) {
         if (!want.has(key)) want.set(key, new Set());
-        want.get(key)!.add(it.partN);
+        // One draft may answer several parts (16.c.1–4) — approve each.
+        const ns: number[] = Array.isArray(it.coversParts) && it.coversParts.length ? it.coversParts : [it.partN];
+        for (const n of ns) want.get(key)!.add(n);
       }
     }
   }

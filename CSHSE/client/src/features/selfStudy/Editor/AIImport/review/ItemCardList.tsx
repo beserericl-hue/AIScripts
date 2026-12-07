@@ -469,6 +469,8 @@ export type ItemKind =
 export interface CardItem {
   rowId: string;
   sectionId: string;
+  /** Parts (4.a.N) this draft answers — lets the rail open it for any of them. */
+  coversParts?: number[];
   rawHeading: string;
   displayLabel: string;   // smart label — falls back to body snippet for terse headings
   hasCustomLabel?: boolean; // true when displayLabel is a coordinator-typed override
@@ -625,6 +627,7 @@ function toCard(item: BucketItem, kind: ItemKind): CardItem {
   return {
     rowId: item.sectionId,
     sectionId: item.sectionId,
+    coversParts: item.coversParts?.length ? item.coversParts : typeof item.partN === 'number' ? [item.partN] : undefined,
     rawHeading: item.heading || '',
     displayLabel: (item.customLabel && item.customLabel.trim()) || deriveDisplayLabel(item.heading, item.snippet, item.htmlSnippet),
     hasCustomLabel: !!(item.customLabel && item.customLabel.trim()),
@@ -1566,6 +1569,7 @@ function ItemCard({
   return (
     <li
       data-section-id={item.sectionId}
+      data-covers-parts={item.coversParts?.length ? ` ${item.coversParts.join(' ')} ` : undefined}
       tabIndex={0}
       role="button"
       aria-pressed={isSelected}
