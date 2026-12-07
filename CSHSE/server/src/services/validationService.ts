@@ -180,15 +180,22 @@ export class ValidationService {
         isDeleted: { $ne: true },
         $or: [
           { standardCode, specCode },
+          // Also filed under this spec from the File Library: "several Standards"
+          // (linkedSpecs) or an appendix every citing answer shares (citedIn).
+          { 'metadata.linkedSpecs': { $elemMatch: { standardCode, specCode } } },
+          { 'metadata.appendixRoute.citedIn': `${standardCode}.${specCode}` },
           { standardCode: { $in: [null, ''] } },
           { standardCode: { $exists: false } },
         ],
       })
-        .select('description metadata.description extractedText standardCode specCode tags file.originalName file.s3Key file.mimeType')
+        .select('description metadata.description metadata.linkedSpecs metadata.appendixRoute extractedText standardCode specCode tags file.originalName file.s3Key file.mimeType')
         .lean();
       // Routed-to-this-spec items first; un-routed only fills leftover budget.
       // A curriculum-matrix document is never evidence for an evaluation.
-      const isRouted = (e: any) => e?.standardCode === standardCode && e?.specCode === specCode;
+      const isRouted = (e: any) =>
+        (e?.standardCode === standardCode && e?.specCode === specCode) ||
+        (Array.isArray(e?.metadata?.linkedSpecs) && e.metadata.linkedSpecs.some((l: any) => String(l?.standardCode) === standardCode && String(l?.specCode) === specCode)) ||
+        (Array.isArray(e?.metadata?.appendixRoute?.citedIn) && e.metadata.appendixRoute.citedIn.includes(`${standardCode}.${specCode}`));
       const ranked = withoutCurriculumMatrixDocuments(ev).slice().sort((a, b) => (isRouted(a) ? 0 : 1) - (isRouted(b) ? 0 : 1));
       // Files filed under THIS spec are read in full — an appendix of minutes
       // runs to 20k chars, and at the old 1,200-char clip the evaluator only saw
