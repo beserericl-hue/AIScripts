@@ -254,19 +254,44 @@ export function findDuplicates(files: LibraryFileLite[]): Map<string, DuplicateI
 // --------------------------------------------------------------- folder check
 
 export interface LocalFileEntry { path: string; size: number }
+export interface ReplacedInfo extends DuplicateInfo {
+  size: number;
+  /** The library file that replaced it ("upload a new version"). */
+  current?: DuplicateInfo & { size: number };
+  /** True when the current copy has the same size — an identical re-upload, nothing lost. */
+  identical: boolean;
+}
 export interface FolderCheckResult {
   present: Array<LocalFileEntry & { match: DuplicateInfo }>;
-  missing: Array<LocalFileEntry & { sameNameDifferentSize?: DuplicateInfo }>;
+  /** Not in the library at all — safe to upload. */
+  missing: LocalFileEntry[];
+  /** A library file has this name but a different size — a different version. Never re-uploaded automatically. */
+  changed: Array<LocalFileEntry & { library: DuplicateInfo & { size: number } }>;
+  /** The same file (name + size) appears more than once in the folder. */
+  folderDuplicates: Array<{ name: string; size: number; paths: string[] }>;
+  /** Library files that duplicate another library file. */
+  libraryDuplicates: Array<DuplicateInfo & { duplicateOf: DuplicateInfo }>;
+  /** Library files replaced by a newer upload of the same name (hidden from the library). */
+  replaced: ReplacedInfo[];
   notInFolder: Array<DuplicateInfo & { size: number; sourcePath?: string }>;
+  /** Every folder file is in the library, and no duplicates / changed / lost replacements. */
+  allGood: boolean;
 }
 
 /**
- * Compare a local folder listing with the library. A local file is "already in
- * the library" when a library file has the same size and the same normalised
- * name (an "APPENDIX XVI " prefix or " (1)" suffix doesn't matter). Rows that
- * share one stored object count once.
+ * Compare a local folder (the root the coordinator delivered, subfolders
+ * included) with the library: what is in, what is missing, what differs
+ * (same name, different size), duplicates on either side, and files a later
+ * upload replaced. A local file is "already in the library" when a library
+ * file has the same size and the same normalised name (an "APPENDIX XVI "
+ * prefix or " (1)" suffix doesn't matter). Rows sharing one stored object
+ * count once.
  */
-export function compareFolderWithLibrary(local: LocalFileEntry[], library: LibraryFileLite[]): FolderCheckResult {
+export function compareFolderWithLibrary(
+  local: LocalFileEntry[],
+  library: LibraryFileLite[],
+  superseded: LibraryFileLite[] = []
+): FolderCheckResult {
   // One entry per stored object (per-spec link copies share the s3Key).
   const seenKey = new Set<string>();
   const lib = library.filter((f) => {
@@ -285,24 +310,59 @@ export function compareFolderWithLibrary(local: LocalFileEntry[], library: Libra
   }
   const used = new Set<string>();
   const info = (f: LibraryFileLite): DuplicateInfo => ({ id: f.id, name: f.name, standardCode: f.standardCode, specCode: f.specCode });
-  const out: FolderCheckResult = { present: [], missing: [], notInFolder: [] };
+  const out: FolderCheckResult = { present: [], missing: [], changed: [], folderDuplicates: [], libraryDuplicates: [], replaced: [], notInFolder: [], allGood: false };
+  const inFolder = new Map<string, { name: string; size: number; paths: string[] }>();
   for (const e of local) {
     const name = String(e.path || '').split(/[\\/]/).pop() || '';
     const n = normalizedLibraryName(name);
-    const cands = byNameSize.get(`${Number(e.size) || 0}|${n}`) || [];
+    const size = Number(e.size) || 0;
+    const fk = `${size}|${n}`;
+    const g = inFolder.get(fk) || { name, size, paths: [] };
+    g.paths.push(e.path);
+    inFolder.set(fk, g);
+    const cands = byNameSize.get(fk) || [];
     // Prefer a library file delivered from the same relative path.
     const tail = String(e.path || '').replace(/\\/g, '/').toLowerCase();
     const hit = cands.find((f) => f.sourcePath && tail.endsWith(String(f.sourcePath).toLowerCase())) || cands.find((f) => !used.has(f.id)) || cands[0];
     if (hit) {
       used.add(hit.id);
-      out.present.push({ path: e.path, size: Number(e.size) || 0, match: info(hit) });
-    } else {
-      const other = (byName.get(n) || [])[0];
-      out.missing.push({ path: e.path, size: Number(e.size) || 0, ...(other ? { sameNameDifferentSize: info(other) } : {}) });
+      out.present.push({ path: e.path, size, match: info(hit) });
+      continue;
     }
+    const other = (byName.get(n) || []).find((f) => !used.has(f.id)) || (byName.get(n) || [])[0];
+    if (other) {
+      used.add(other.id);
+      out.changed.push({ path: e.path, size, library: { ...info(other), size: other.size } });
+    } else {
+      out.missing.push({ path: e.path, size });
+    }
+  }
+  out.folderDuplicates = [...inFolder.values()].filter((g) => g.paths.length > 1);
+  const dups = findDuplicates(lib);
+  const byId = new Map(lib.map((f) => [f.id, f]));
+  for (const [id, of] of dups) {
+    const f = byId.get(id);
+    if (f) out.libraryDuplicates.push({ ...info(f), duplicateOf: of });
+  }
+  for (const old of superseded) {
+    const n = normalizedLibraryName(old.name);
+    const cur = (byName.get(n) || []).find((f) => (f.standardCode || '') === (old.standardCode || '') && (f.specCode || '') === (old.specCode || '')) || (byName.get(n) || [])[0];
+    out.replaced.push({
+      ...info(old),
+      size: old.size,
+      ...(cur ? { current: { ...info(cur), size: cur.size } } : {}),
+      identical: !!cur && cur.size === old.size,
+    });
   }
   for (const f of lib) {
     if (!used.has(f.id)) out.notInFolder.push({ ...info(f), size: f.size, sourcePath: f.sourcePath });
   }
+  out.allGood =
+    local.length > 0 &&
+    !out.missing.length &&
+    !out.changed.length &&
+    !out.folderDuplicates.length &&
+    !out.libraryDuplicates.length &&
+    !out.replaced.some((r) => !r.identical);
   return out;
 }

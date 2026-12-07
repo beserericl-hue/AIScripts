@@ -226,6 +226,30 @@ export async function compareFolder(req: AuthedRequest, res: Response): Promise<
     .select('file.originalName file.filename file.size file.s3Key standardCode specCode metadata.sourcePath createdAt evidenceType')
     .lean();
   const lites = evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
-  const result = compareFolderWithLibrary(local, lites);
-  res.json({ ok: true, ...result, counts: { present: result.present.length, missing: result.missing.length, notInFolder: result.notInFolder.length } });
+  // Files a later "upload a new version" replaced (hidden from the library).
+  const old: any[] = await SupportingEvidence.find({
+    submissionId: submission._id,
+    isDeleted: { $ne: true },
+    isCurrentVersion: false,
+    evidenceType: { $ne: 'url' },
+  })
+    .select('file.originalName file.filename file.size file.s3Key standardCode specCode metadata.sourcePath createdAt evidenceType')
+    .lean();
+  const superseded = old.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
+  const result = compareFolderWithLibrary(local, lites, superseded);
+  res.json({
+    ok: true,
+    ...result,
+    counts: {
+      folder: local.length,
+      present: result.present.length,
+      missing: result.missing.length,
+      changed: result.changed.length,
+      folderDuplicates: result.folderDuplicates.length,
+      libraryDuplicates: result.libraryDuplicates.length,
+      replaced: result.replaced.length,
+      replacedDifferent: result.replaced.filter((r) => !r.identical).length,
+      notInFolder: result.notInFolder.length,
+    },
+  });
 }
