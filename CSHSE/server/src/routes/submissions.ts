@@ -26,6 +26,7 @@ import {
   updateProgramLevel
 } from '../controllers/submissionController';
 import { authenticate } from '../middleware/auth';
+import { getLibraryInsights, assignEvidenceToAppendix, setEvidenceSpecs, compareFolder } from '../controllers/fileLibraryController';
 import { submissionLockout } from '../middleware/submissionLockout';
 import multer from 'multer';
 import { utf8Upload } from '../middleware/utf8Upload';
@@ -228,6 +229,14 @@ router.post('/:submissionId/evidence/:evidenceId/suggest-standard', suggestStand
 // AI cross-reference placement of unassigned library files (tentative) + accept.
 router.post('/:submissionId/evidence/ai-place-unassigned', submissionLockout, aiPlaceUnassignedEvidence);
 router.post('/:submissionId/evidence/route-appendix-files', submissionLockout, routeAppendixFiles);
+// File Library organisation (Kennesaw 2026-12-07): appendix catalog + per-file
+// appendix / duplicate insights, Assign to Appendix, multi-spec Assign to
+// Standard, and the local-folder check. Own prefix so the /api evidence
+// router's GET /evidence/:evidenceId never swallows these paths.
+router.get('/:submissionId/evidence-library/insights', getLibraryInsights);
+router.post('/:submissionId/evidence-library/compare-folder', compareFolder);
+router.post('/:submissionId/evidence-library/:evidenceId/assign-appendix', submissionLockout, assignEvidenceToAppendix);
+router.put('/:submissionId/evidence-library/:evidenceId/specs', submissionLockout, setEvidenceSpecs);
 router.post('/:submissionId/evidence/fetch-linked-pages', submissionLockout, fetchLinkedPages);
 router.post('/:submissionId/evidence/accept-ai-placements', submissionLockout, acceptAiPlacements);
 // Re-read (with OCR) library files that have no extracted text — screenshots, scans, timed-out extractions.

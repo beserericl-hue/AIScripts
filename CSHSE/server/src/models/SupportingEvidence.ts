@@ -82,7 +82,9 @@ export interface ISupportingEvidence extends Document {
     /** Page read from a link inside another evidence document. */
     linkedFrom?: { evidenceId: string; fileName: string; label: string; error: string | null; fetchedAt: Date };
     /** Filed from the self-study's own appendix citations. */
-    appendixRoute?: { appendix: string; standardCode: string; specCode?: string; citedIn: string[]; course?: string; at: Date };
+    appendixRoute?: { appendix: string; standardCode: string; specCode?: string; citedIn: string[]; course?: string; source?: 'name' | 'folder' | 'assigned'; folder?: string; at: Date };
+    /** Extra specs the coordinator filed it under ("Assign to Standard", several) — standardCode/specCode is the first. */
+    linkedSpecs?: Array<{ standardCode: string; specCode?: string }>;
     /** When the fill-missing-text pass last tried this file (so a file with no
      *  readable text — .doc/.xls — is not retried forever). */
     textAttemptedAt?: Date;
@@ -226,7 +228,9 @@ const SupportingEvidenceSchema = new Schema<ISupportingEvidence>({
     // syllabus listed in "APPENDIX IV 1 SYLLABI LINKS.docx").
     linkedFrom: { type: Schema.Types.Mixed },
     // How the file was filed from the self-study's own appendix citations.
-    appendixRoute: { type: Schema.Types.Mixed }
+    appendixRoute: { type: Schema.Types.Mixed },
+    // Extra specs chosen in "Assign to Standard" (several); standardCode/specCode = the first.
+    linkedSpecs: { type: Schema.Types.Mixed }
   },
 
   // Linking

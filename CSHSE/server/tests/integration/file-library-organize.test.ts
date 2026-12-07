@@ -1,0 +1,245 @@
+/**
+ * File Library organisation (Kennesaw, Monica — 2026-12-07). Positive + negative
+ * per item:
+ *   1. Appendix from the delivered folder ("APPENDIX XVI …/x.docx") → filed with
+ *      every spec citing Appendix XVI (at upload, and for existing files via
+ *      route-appendix-files); a folder naming no appendix stays unassigned.
+ *   2. Assign to Appendix → linked to every citing spec; an appendix nobody
+ *      cites is refused.
+ *   3. Assign to Standard with SEVERAL specs persists all of them.
+ *   4. Duplicate detection: prefixed copy flagged; same name, other size not.
+ *   6. Folder check: present / missing / not-in-folder.
+ * Storage, text extraction and the AI placement client are spied (the suite
+ * shares one module graph — vi.mock would be ignored).
+ */
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import app from '../../src/index';
+import { Institution } from '../../src/models/Institution';
+import { Submission } from '../../src/models/Submission';
+import { SupportingEvidence } from '../../src/models/SupportingEvidence';
+import { createUser, signTokenFor } from '../helpers/factories';
+import * as s3 from '../../src/services/s3Service';
+import * as ai from '../../src/services/cshseAiClient';
+import * as indexer from '../../src/services/evidenceIndexer';
+
+beforeAll(() => {
+  vi.spyOn(s3, 'isS3Configured').mockReturnValue(true);
+  vi.spyOn(s3, 'uploadFile').mockImplementation((async () => ({ bucket: 'test-bucket', key: 'k' })) as any);
+  vi.spyOn(s3, 'generateS3Key').mockImplementation(((a: string, b: string, c: string) => `${a}/${b}/${c}-${Math.random().toString(36).slice(2)}`) as any);
+  vi.spyOn(ai, 'extractFileText').mockImplementation((async () => ({ text: '' })) as any);
+  vi.spyOn(ai, 'recommendPlacement').mockImplementation((async () => ({ std: '9', spec: 'a', confidence: 0.3 })) as any);
+  vi.spyOn(indexer, 'indexEvidenceFile').mockImplementation((async () => undefined) as any);
+});
+afterAll(() => { vi.restoreAllMocks(); });
+
+const CITE_XVI = 'Students practise case scenarios. See Appendix XVI HS 3110 Human Services Delivery Course: PowerPoint lectures, quizzes, rubrics.';
+
+async function setup() {
+  const inst = await Institution.create({
+    name: `KSU-FL-${Date.now().toString(36)}`, type: 'university',
+    address: { street: '1 Main', city: 'Kennesaw', state: 'GA', zip: '30144', country: 'USA' },
+    primaryContact: { name: 'PC', email: 'pc@test.local', phone: '555' },
+  });
+  const { user } = await createUser({ role: 'program_coordinator', institutionId: String(inst._id) });
+  (user as any).roleAssignments = [{ role: 'program_coordinator', institutionId: inst._id }];
+  await user.save();
+  const bucket = (std: string, spec: string, text: string) => ({ standardCode: std, specCode: spec, narratives: [{ sectionId: `s-${std}${spec}`, snippet: text, confidence: 0.9 }], evidenceText: [], evidenceFiles: [] });
+  const sub = await Submission.create({
+    submissionId: `KSU-FL-${Date.now().toString(36)}`, institutionName: inst.name, institutionId: inst._id,
+    programName: 'Human Services', programLevel: 'bachelors', submitterId: user._id, type: 'initial', status: 'draft',
+    aiReviewState: { buckets: {
+      '11.a': bucket('11', 'a', `History of the profession. ${CITE_XVI}`),
+      '13.a': bucket('13', 'a', `Interaction of human systems. ${CITE_XVI}`),
+      '16.c': bucket('16', 'c', `Intervention skills. ${CITE_XVI}`),
+      '4.a': bucket('4', 'a', 'Program evaluation is described in the narrative; see Appendix IV Standard IV Program Evaluation.'),
+      '21.e': bucket('21', 'e', 'Agencies follow the CORE Manual for internships.'),
+    }, evidenceDocs: [] },
+  });
+  const mk = (name: string, extra: any = {}) => SupportingEvidence.create({
+    institutionId: inst._id, submissionId: sub._id, uploadedBy: user._id, evidenceType: 'document',
+    file: { filename: name, originalName: name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: extra.size ?? 100, s3Key: extra.s3Key ?? `key/${name}/${Math.random()}`, storageType: 's3', uploadedBy: user._id },
+    ...(extra.standardCode ? { standardCode: extra.standardCode, specCode: extra.specCode } : {}),
+    metadata: extra.metadata || {},
+    isCurrentVersion: true, isDeleted: false,
+  });
+  return { inst, sub, user, token: signTokenFor(user), mk };
+}
+
+const docx = Buffer.from('PK\u0003\u0004 fake docx');
+const get = async (id: any) => (await SupportingEvidence.findById(id).lean()) as any;
+
+describe('1. appendix from the delivered folder', () => {
+  it('a file in "APPENDIX XVI …/" is filed with EVERY spec citing Appendix XVI at upload (positive)', async () => {
+    const { sub, token } = await setup();
+    const res = await request(app).post(`/api/submissions/${sub._id}/review/bulk-evidence`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('paths', JSON.stringify(['APPENDIX XVI HS 3110 SAMPLE FILES OF PP LECTURES QUIZ RUBRIC STUDENT PAPERS/APPENDIX XVI Unit 2 Culture and Poverty/week 6 scnarios.docx']))
+      .attach('files', docx, { filename: 'week 6 scnarios.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    expect(res.status).toBe(200);
+    const row = res.body.added[0];
+    expect(['11', '13', '16']).toContain(row.placedStd);
+    const ev = await SupportingEvidence.findOne({ submissionId: sub._id, 'file.originalName': 'week 6 scnarios.docx' }).lean() as any;
+    expect(['11', '13', '16']).toContain(ev.standardCode);
+    expect(ev.metadata.appendixRoute).toMatchObject({ appendix: 'XVI', source: 'folder' });
+    expect([...ev.metadata.appendixRoute.citedIn].sort()).toEqual(['11.a', '13.a', '16.c']);
+  });
+
+  it('a folder that names no appendix leaves the file unassigned (negative)', async () => {
+    const { sub, token } = await setup();
+    const res = await request(app).post(`/api/submissions/${sub._id}/review/bulk-evidence`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('paths', JSON.stringify(['EXTRA FILES/Misc/notes from meeting.docx']))
+      .attach('files', docx, { filename: 'notes from meeting.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    expect(res.status).toBe(200);
+    expect(res.body.added[0].placedStd).toBeNull();
+    const ev = await SupportingEvidence.findOne({ submissionId: sub._id, 'file.originalName': 'notes from meeting.docx' }).lean() as any;
+    expect(ev.standardCode).toBeUndefined();
+    expect(ev.metadata?.appendixRoute).toBeUndefined();
+  });
+
+  it('existing unassigned files: insights suggest "Appendix XVI → 11.a, 13.a, 16.c" and route-appendix-files files them (positive)', async () => {
+    const { sub, token, mk } = await setup();
+    const inFolder = await mk('week 6 scnarios.docx', { metadata: { sourcePath: 'APPENDIX XVI HS 3110/Unit 2/week 6 scnarios.docx' } });
+    const arabic = await mk('2026 TRANSFER DATA.xlsx', { metadata: { sourcePath: 'APPENDIX 16/EXTRA FILES/2026 TRANSFER DATA.xlsx' } });
+    const loose = await mk('random.docx', { metadata: { sourcePath: 'Misc/random.docx' } });
+    const ins = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    expect(ins.status).toBe(200);
+    const xvi = ins.body.appendices.find((a: any) => a.appendix === 16);
+    expect(xvi).toMatchObject({ label: 'XVI', citedIn: ['11.a', '13.a', '16.c'] });
+    expect(xvi.title).toMatch(/^Appendix XVI — HS 3110 Human Services Delivery/);
+    const f = (id: any) => ins.body.files.find((x: any) => x.id === String(id));
+    expect(f(inFolder._id).appendixSuggestion).toMatchObject({ appendix: 16, citedIn: ['11.a', '13.a', '16.c'], source: 'folder' });
+    expect(f(arabic._id).appendixSuggestion).toMatchObject({ appendix: 16 });
+    expect(f(loose._id).appendixSuggestion).toBeNull();
+
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence/route-appendix-files`).set('Authorization', `Bearer ${token}`).send({});
+    expect(r.status).toBe(200);
+    expect(r.body.routed).toBe(2);
+    expect(['11', '13', '16']).toContain((await get(inFolder._id)).standardCode);
+    expect((await get(arabic._id)).metadata.appendixRoute.citedIn).toEqual(['11.a', '13.a', '16.c']);
+    expect((await get(loose._id)).standardCode).toBeUndefined();
+  });
+});
+
+describe('2. Assign to Appendix', () => {
+  it('links the file to every spec citing the appendix (positive)', async () => {
+    const { sub, token, mk } = await setup();
+    const ev = await mk('Podcast assignment.docx');
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/${ev._id}/assign-appendix`)
+      .set('Authorization', `Bearer ${token}`).send({ appendix: 'XVI' });
+    expect(r.status).toBe(200);
+    const saved = await get(ev._id);
+    expect(['11', '13', '16']).toContain(saved.standardCode);
+    expect(saved.metadata.appendixRoute).toMatchObject({ appendix: 'XVI', source: 'assigned', citedIn: ['11.a', '13.a', '16.c'] });
+    expect(saved.tags).toContain('appendix-routed');
+  });
+
+  it('an appendix no answer cites is refused and the file is unchanged (negative)', async () => {
+    const { sub, token, mk } = await setup();
+    const ev = await mk('Podcast assignment.docx');
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/${ev._id}/assign-appendix`)
+      .set('Authorization', `Bearer ${token}`).send({ appendix: 'XXII' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/No answer .* cites Appendix XXII/);
+    const saved = await get(ev._id);
+    expect(saved.standardCode).toBeUndefined();
+    expect(saved.metadata?.appendixRoute).toBeUndefined();
+  });
+
+  it('a reader cannot assign (negative)', async () => {
+    const { sub, mk } = await setup();
+    const ev = await mk('x.docx');
+    const { user: reader } = await createUser({ role: 'reader' });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/${ev._id}/assign-appendix`)
+      .set('Authorization', `Bearer ${signTokenFor(reader)}`).send({ appendix: 'XVI' });
+    expect(r.status).toBe(403);
+  });
+});
+
+describe('3. Assign to Standard — several specs', () => {
+  it('persists every chosen spec: the first as the standard, the rest as links (positive)', async () => {
+    const { sub, token, mk } = await setup();
+    const ev = await mk('Advisory board minutes.pdf');
+    const r = await request(app).put(`/api/submissions/${sub._id}/evidence-library/${ev._id}/specs`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ specs: [{ standardCode: '4', specCode: 'a' }, { standardCode: '13', specCode: 'b' }, { standardCode: '4', specCode: 'a' }] });
+    expect(r.status).toBe(200);
+    const saved = await get(ev._id);
+    expect(saved).toMatchObject({ standardCode: '4', specCode: 'a' });
+    expect(saved.metadata.linkedSpecs).toEqual([{ standardCode: '13', specCode: 'b' }]);
+    // Reducing to one spec drops the old link.
+    await request(app).put(`/api/submissions/${sub._id}/evidence-library/${ev._id}/specs`)
+      .set('Authorization', `Bearer ${token}`).send({ specs: [{ standardCode: '7', specCode: 'b' }] });
+    const again = await get(ev._id);
+    expect(again).toMatchObject({ standardCode: '7', specCode: 'b' });
+    expect(again.metadata.linkedSpecs).toEqual([]);
+  });
+
+  it('no valid spec is refused and nothing changes (negative)', async () => {
+    const { sub, token, mk } = await setup();
+    const ev = await mk('Advisory board minutes.pdf', { standardCode: '5', specCode: 'a' });
+    const r = await request(app).put(`/api/submissions/${sub._id}/evidence-library/${ev._id}/specs`)
+      .set('Authorization', `Bearer ${token}`).send({ specs: [{ standardCode: '99', specCode: 'a' }, { standardCode: 'x' }] });
+    expect(r.status).toBe(400);
+    expect(await get(ev._id)).toMatchObject({ standardCode: '5', specCode: 'a' });
+  });
+});
+
+describe('4. duplicate detection', () => {
+  it('flags an unassigned file that duplicates a filed, appendix-prefixed copy (positive)', async () => {
+    const { sub, token, mk } = await setup();
+    const filed = await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 2048, standardCode: '16', specCode: 'c', metadata: { appendixRoute: { appendix: 'XVI', citedIn: ['11.a', '13.a', '16.c'] } } });
+    const copy = await mk('Podcast_Final_Rubric.docx', { size: 2048 });
+    const copy2 = await mk('Podcast Final Rubric (1).docx', { size: 2048 });
+    const ins = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    const f = (id: any) => ins.body.files.find((x: any) => x.id === String(id));
+    expect(f(copy._id).duplicateOf).toMatchObject({ id: String(filed._id), name: 'APPENDIX XVI Podcast_Final_Rubric.docx', standardCode: '16', specCode: 'c', appendix: 'XVI' });
+    expect(f(copy2._id).duplicateOf).toMatchObject({ id: String(filed._id) });
+    expect(f(filed._id).duplicateOf).toBeNull();
+    // Never auto-deleted.
+    expect((await get(copy._id)).isDeleted).toBe(false);
+  });
+
+  it('same name but a different size, or the same stored object, is NOT a duplicate (negative)', async () => {
+    const { sub, token, mk } = await setup();
+    await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 2048, standardCode: '16', specCode: 'c' });
+    const other = await mk('Podcast_Final_Rubric.docx', { size: 4096 });
+    const a = await mk('Syllabus HS 3110.pdf', { size: 500, s3Key: 'same/object', standardCode: '11', specCode: 'a' });
+    const b = await mk('Syllabus HS 3110.pdf', { size: 500, s3Key: 'same/object', standardCode: '13', specCode: 'a' });
+    const ins = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    const f = (id: any) => ins.body.files.find((x: any) => x.id === String(id));
+    expect(f(other._id).duplicateOf).toBeNull();
+    expect(f(a._id).duplicateOf).toBeNull();
+    expect(f(b._id).duplicateOf).toBeNull();
+  });
+});
+
+describe('6. check a folder against the library', () => {
+  it('classifies present / missing / library-only (positive)', async () => {
+    const { sub, token, mk } = await setup();
+    const filed = await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 2048, standardCode: '16', specCode: 'c' });
+    const libOnly = await mk('Old brochure.pdf', { size: 77, standardCode: '1', specCode: 'a' });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/compare-folder`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ files: [
+        { path: 'KSU/APPENDIX XVI/Podcast_Final_Rubric.docx', size: 2048 },
+        { path: 'KSU/APPENDIX XVI/New lecture.pptx', size: 999 },
+        { path: 'KSU/APPENDIX XVI/APPENDIX XVI Podcast_Final_Rubric - Copy.docx', size: 1 },
+      ] });
+    expect(r.status).toBe(200);
+    expect(r.body.counts).toEqual({ present: 1, missing: 2, notInFolder: 1 });
+    expect(r.body.present[0]).toMatchObject({ path: 'KSU/APPENDIX XVI/Podcast_Final_Rubric.docx', match: { id: String(filed._id), standardCode: '16' } });
+    expect(r.body.missing.map((m: any) => m.path)).toContain('KSU/APPENDIX XVI/New lecture.pptx');
+    // Same name, different size → missing, with the library file pointed out.
+    expect(r.body.missing.find((m: any) => /Copy/.test(m.path)).sameNameDifferentSize).toMatchObject({ id: String(filed._id) });
+    expect(r.body.notInFolder[0]).toMatchObject({ id: String(libOnly._id), name: 'Old brochure.pdf' });
+  });
+
+  it('a request without a listing is refused (negative)', async () => {
+    const { sub, token } = await setup();
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/compare-folder`)
+      .set('Authorization', `Bearer ${token}`).send({});
+    expect(r.status).toBe(400);
+  });
+});
