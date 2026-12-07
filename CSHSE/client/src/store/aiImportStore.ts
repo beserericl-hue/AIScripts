@@ -78,6 +78,9 @@ export type BucketItem = {
   sectionId: string;
   heading: string;
   snippet: string;
+  /** Numbered part this draft answers (specPartSplit), and every part it covers (16.c.1–4 in one answer). */
+  partN?: number;
+  coversParts?: number[];
   sourceImportId?: string;
   sourceFilename?: string;
   // Original `<table>` HTML for table-derived items; ItemCard renders this

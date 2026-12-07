@@ -758,7 +758,7 @@ async function materializeApprovedToEditor(
   const affected: Array<{ std: string; spec: string }> = [];
 
   // --- 1) narratives + supporting-evidence text → submission.narratives (Map) ---
-  const bySpec = new Map<string, { std: string; spec: string; narr: Array<{ html: string; partN?: number; partText?: string }>; ev: string[] }>();
+  const bySpec = new Map<string, { std: string; spec: string; narr: Array<{ html: string; partN?: number; partText?: string; coversParts?: number[]; coversPartTexts?: string[] }>; ev: string[] }>();
   const slot = (std: string, spec: string) => {
     const k = `${std}.${spec}`;
     if (!bySpec.has(k)) bySpec.set(k, { std, spec, narr: [], ev: [] });
@@ -774,6 +774,8 @@ async function materializeApprovedToEditor(
           html: it.htmlSnippet || `<p>${escapeHtml(it.snippet || '')}</p>`,
           partN: typeof it.partN === 'number' ? it.partN : undefined,
           partText: it.partText,
+          coversParts: it.coversParts,
+          coversPartTexts: it.coversPartTexts,
         });
       }
     }
@@ -1637,6 +1639,8 @@ export async function applyReviewState(
                   html: item.htmlSnippet || `<p>${escapeHtml(item.snippet || '')}</p>`,
                   partN: typeof item.partN === 'number' ? item.partN : undefined,
                   partText: item.partText,
+                  coversParts: item.coversParts,
+                  coversPartTexts: item.coversPartTexts,
                 })),
                 String(std),
                 String(spec)
