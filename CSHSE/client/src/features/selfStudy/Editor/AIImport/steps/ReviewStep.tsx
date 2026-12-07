@@ -899,7 +899,8 @@ function FullReviewStep(): JSX.Element {
             snippet: it.snippet || '',
             htmlSnippet: it.htmlSnippet ?? null,
             sourceImportId: (it as any).sourceImportId ?? null,
-            isEdited: (it as any).editedAt !== undefined && (it as any).originalSnippet !== undefined
+            isEdited: (it as any).editedAt !== undefined && (it as any).originalSnippet !== undefined,
+            standard: b.standardCode ? String(b.standardCode) : null
           };
         }
       }
@@ -912,7 +913,8 @@ function FullReviewStep(): JSX.Element {
             snippet: it.snippet || '',
             htmlSnippet: it.htmlSnippet ?? null,
             sourceImportId: (it as any).sourceImportId ?? null,
-            isEdited: (it as any).editedAt !== undefined && (it as any).originalSnippet !== undefined
+            isEdited: (it as any).editedAt !== undefined && (it as any).originalSnippet !== undefined,
+            standard: ib.standardCode ? String(ib.standardCode) : null
           };
         }
       }
@@ -1498,6 +1500,7 @@ function FullReviewStep(): JSX.Element {
         isEdited={editItem?.isEdited}
         sourceImportId={editItem?.sourceImportId || importId}
         submissionId={submissionId}
+        standard={(editItem as any)?.standard ?? null}
         onSave={handleEditSave}
         onRevert={handleEditRevert}
         onClose={handleEditCancel}

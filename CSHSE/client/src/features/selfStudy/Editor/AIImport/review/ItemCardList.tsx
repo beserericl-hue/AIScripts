@@ -1706,7 +1706,7 @@ function ItemCard({
                   e.stopPropagation();
                   onShowAiInfo(item.sectionId);
                 }}
-                title="AI evaluation — confidence, rationale, where it was pulled from"
+                title="AI evaluation — why the AI put this text here (confidence, rationale, where it was pulled from)"
                 aria-label="AI evaluation"
                 className="inline-flex items-center justify-center rounded border border-gray-300 bg-white px-1.5 py-0.5 text-xs font-semibold text-gray-500 hover:bg-gray-50"
               >
@@ -1747,7 +1747,8 @@ function ItemCard({
                   setMoveOpen(true);
                 }}
                 data-testid={`move-text-open-${item.sectionId}`}
-                title="Select part of this card and move it into another subspec"
+                title="Move this text to a different specification — select part or all of this card's text, then pick the standard and substandard it belongs to. (To move the whole card into an introduction, use “→ Intro…”.)"
+                aria-label="Move this text to a different specification"
                 className="inline-flex items-center gap-1 rounded border border-cshse-300 bg-white px-2 py-0.5 text-xs font-medium text-cshse-700 hover:bg-cshse-50"
               >
                 <Move className="h-3 w-3" aria-hidden /> Move text…
@@ -1767,7 +1768,8 @@ function ItemCard({
                   onMoveToIntroduction(item.sectionId, target);
                   e.target.value = '';
                 }}
-                title="Move this card to an Introduction bucket"
+                title="Move this whole card into the Document Introduction or this Standard's Introduction"
+                aria-label="Move this whole card into an introduction"
                 defaultValue=""
                 className="inline-flex items-center gap-1 rounded border border-cshse-300 bg-white px-2 py-0.5 text-xs text-cshse-700 hover:bg-cshse-50"
               >

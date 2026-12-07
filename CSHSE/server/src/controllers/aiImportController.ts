@@ -48,6 +48,7 @@ import {
 } from '../models/ImportCorrection';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { requireImportAccess, requireCanImport } from '../services/submissionAccessGuard';
+import { isImportReminderItem } from '../services/importReminder';
 
 // CR-040 Phase 2c — escape user-supplied strings for the evidenceDoc
 // HTML wrapper we generate at Apply time. Captures the five characters
@@ -1903,6 +1904,8 @@ export async function reanchorImportSource(req: AuthenticatedRequest, res: Respo
     const emit = (it: any) => {
       const sid = it?.sectionId;
       if (!sid || have.has(sid)) return;
+      // System import-reminder notes are not document text — no anchor.
+      if (isImportReminderItem(it)) return;
       have.add(sid);
       const heading = _escHtml(String(it.heading || '').trim());
       const raw = it.htmlSnippet;

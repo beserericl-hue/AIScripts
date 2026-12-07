@@ -11,6 +11,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, AlertTriangle } from 'lucide-react';
 import { fetchOrUseCachedHtml } from './ShowInSourceModal';
 import { openLinksInNewTab } from './linkNewTab';
+import { hideImportReminders, locateInSource } from './sourceLocate';
 
 interface SourceComparePaneProps {
   importId: string | null;
@@ -18,10 +19,8 @@ interface SourceComparePaneProps {
   sectionId: string | null;
   /** Snippet text used to locate the section when the anchor is missing. */
   matchText: string;
-}
-
-function normalizeForSearch(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, ' ').trim();
+  /** The item's standard ("11") — scopes the text match to that standard. */
+  standard?: string | null;
 }
 
 type LoadState =
@@ -34,7 +33,8 @@ export function SourceComparePane({
   importId,
   submissionId,
   sectionId,
-  matchText
+  matchText,
+  standard
 }: SourceComparePaneProps): JSX.Element {
   const [state, setState] = useState<LoadState>({ kind: 'idle' });
   const [matchKind, setMatchKind] = useState<'anchor' | 'fuzzy' | 'missing'>('missing');
@@ -60,56 +60,36 @@ export function SourceComparePane({
     window.setTimeout(doScroll, 800);
   };
 
-  // CR-067 — highlight the ENTIRE matched span (the whole spec response), not
-  // just the first paragraph: from the match element forward through siblings
-  // until the next spec/standard heading, so the reviewer sees first word →
-  // last word and knows where it stops.
-  const highlightSpan = (startEl: HTMLElement, extendThroughSiblings = true) => {
-    const HEADING_RE = /^\s*(?:\d{1,2}[a-z]\.\s|Standard\s+\d)/i;
-    // CR-072 — clear any previous span markers so sync-scroll always aligns on
-    // the CURRENT match, then stamp the start + end of the highlighted span so
-    // the Compare overlay can map the left pane's scroll onto exactly this
-    // region of the (much longer) source document. Also clear any prior yellow
-    // background so an old, larger highlight never lingers under the new one.
-    const doc = startEl.ownerDocument;
-    doc
+  // Highlight exactly the located blocks: an orange box on the first, a yellow
+  // tint on every block through the last. The located range is the item's OWN
+  // text (see sourceLocate) — it never spills into the next part / spec.
+  // CR-072 — the first/last blocks are stamped data-compare-match-start/-end so
+  // the Compare overlay's sync-scroll can align on exactly this region.
+  const highlightBlocks = (blocks: HTMLElement[]) => {
+    const root = contentRef.current;
+    if (!root) return;
+    root
       .querySelectorAll('[data-compare-match-start],[data-compare-match-end]')
       .forEach((e) => {
         e.removeAttribute('data-compare-match-start');
         e.removeAttribute('data-compare-match-end');
       });
-    doc.querySelectorAll('[data-compare-hl]').forEach((e) => {
+    root.querySelectorAll('[data-compare-hl]').forEach((e) => {
       (e as HTMLElement).style.background = '';
       (e as HTMLElement).style.outline = '';
       e.removeAttribute('data-compare-hl');
     });
-    startEl.style.outline = '3px solid #d97706';
-    startEl.style.outlineOffset = '2px';
-    startEl.style.borderRadius = '4px';
-    startEl.setAttribute('data-compare-match-start', '1');
-    startEl.setAttribute('data-compare-hl', '1');
-    startEl.style.background = '#fef3c7';
-    // When the match is a self-contained section (the clean rebuilt source
-    // wraps each spec/intro chunk in its own <section data-section-id>), the
-    // section IS the whole answer — highlight ONLY it so the yellow matches the
-    // review-window text exactly and does not spill into the next spec.
-    if (!extendThroughSiblings) {
-      startEl.setAttribute('data-compare-match-end', '1');
-      return;
+    if (!blocks.length) return;
+    const first = blocks[0];
+    first.style.outline = '3px solid #d97706';
+    first.style.outlineOffset = '2px';
+    first.style.borderRadius = '4px';
+    first.setAttribute('data-compare-match-start', '1');
+    for (const b of blocks) {
+      b.style.background = '#fef3c7';
+      b.setAttribute('data-compare-hl', '1');
     }
-    let el: HTMLElement | null = startEl;
-    let last: HTMLElement = startEl;
-    let count = 0;
-    while (el && count < 400) {
-      el.style.background = '#fef3c7';
-      el.setAttribute('data-compare-hl', '1');
-      last = el;
-      const next = el.nextElementSibling as HTMLElement | null;
-      if (!next || HEADING_RE.test((next.textContent || '').trim())) break;
-      el = next;
-      count += 1;
-    }
-    last.setAttribute('data-compare-match-end', '1');
+    blocks[blocks.length - 1].setAttribute('data-compare-match-end', '1');
   };
 
   useEffect(() => {
@@ -136,81 +116,19 @@ export function SourceComparePane({
     };
   }, [importId, submissionId]);
 
-  // Locate this item's section in the source after the HTML mounts: direct
-  // anchor first, then a best-effort longest-prefix fuzzy text match.
+  // Locate this item in the source after the HTML mounts (see sourceLocate:
+  // anchor -> part range inside its parent anchor -> text match scoped to the
+  // item's standard). System import-reminder notes are hidden first.
   useEffect(() => {
     if (state.kind !== 'ready' || !contentRef.current) return;
     const root = contentRef.current;
-
-    if (sectionId) {
-      const direct = root.querySelector(
-        `[data-section-id="${sectionId}"], #${CSS.escape(sectionId)}`
-      );
-      if (direct) {
-        const el = direct as HTMLElement;
-        // A data-section-id anchor wraps the ENTIRE chunk in the clean rebuilt
-        // source, so highlight only it (no sibling spill into the next spec).
-        const selfContained = el.tagName === 'SECTION' || el.hasAttribute('data-section-id');
-        highlightSpan(el, !selfContained);
-        scrollToElement(el);
-        setMatchKind('anchor');
-        return;
-      }
-    }
-
-    // Slide the needle window across several start offsets — the AI often
-    // prepends a synthesized heading to the snippet, so offset 0 isn't always
-    // where the document text begins. Pick the offset whose longest prefix
-    // match is largest (ported from ShowInSourceModal).
-    const fullNeedle = normalizeForSearch((matchText || '').slice(0, 600));
-    if (fullNeedle.length >= 20) {
-      const minPrefix = 40;
-      const offsets = [0, 50, 100, 200, 300, 500].filter((o) => o + minPrefix < fullNeedle.length);
-      if (!offsets.includes(0)) offsets.unshift(0);
-      let best: Node | null = null;
-      let bestScore = 0;
-      for (const offset of offsets) {
-        const needle = fullNeedle.slice(offset);
-        if (needle.length < minPrefix) continue;
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        let node: Node | null;
-        while ((node = walker.nextNode())) {
-          const t = normalizeForSearch(node.textContent || '');
-          if (t.length < minPrefix) continue;
-          let lo = minPrefix;
-          let hi = Math.min(needle.length, t.length);
-          let cand = 0;
-          while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (t.includes(needle.slice(0, mid))) {
-              cand = mid;
-              lo = mid + 1;
-            } else {
-              hi = mid - 1;
-            }
-          }
-          if (cand > bestScore) {
-            bestScore = cand;
-            best = node;
-            if (cand >= Math.min(needle.length, 400)) break;
-          }
-        }
-        if (bestScore >= 200) break;
-      }
-      if (best) {
-        const p = (best as Node).parentElement;
-        if (p) {
-          // CR-067 — highlight the whole matched span (orange box on the start
-          // + tint through to the next spec break) and scroll it near the TOP.
-          highlightSpan(p);
-          scrollToElement(p);
-        }
-        setMatchKind('fuzzy');
-        return;
-      }
-    }
-    setMatchKind('missing');
-  }, [state.kind, sectionId, matchText]);
+    hideImportReminders(root);
+    const res = locateInSource(root, { sectionId, text: matchText, standard });
+    highlightBlocks(res.blocks);
+    if (res.blocks.length) scrollToElement(res.blocks[0]);
+    else if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setMatchKind(res.kind);
+  }, [state.kind, sectionId, matchText, standard]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div data-build="srcscroll3" className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-gray-200 bg-gray-50">
@@ -258,6 +176,7 @@ export function SourceComparePane({
             ref={contentRef}
             onClick={openLinksInNewTab}
             className="prose prose-sm max-w-none text-sm
+              [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6
               [&_a]:text-cshse-700 [&_a]:underline [&_a]:cursor-pointer
               [&_table]:border-collapse [&_td]:border [&_td]:border-gray-300 [&_td]:px-2 [&_td]:py-1
               [&_img]:max-w-full"
