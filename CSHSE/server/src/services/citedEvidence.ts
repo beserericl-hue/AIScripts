@@ -55,7 +55,11 @@ export interface CitedCandidate {
   name: string;
   text: string;
   isLinkedPage?: boolean;
+  /** Appendix number when known from elsewhere than the name (delivered folder / "Assign to Appendix"). */
+  appendix?: number;
 }
+
+const candidateAppendix = (c: CitedCandidate): number | undefined => c.appendix ?? appendixFromName(c.name)?.appendix;
 
 /** Weighted query terms: the specification's words count 3×, the answer's recurring words 1×. */
 export function queryWeights(specPrompt: string, narrativeText: string): Map<string, number> {
@@ -129,8 +133,8 @@ export function selectCitedEvidence(opts: {
   // Rare words decide: weight each query word by its inverse document frequency
   // across the candidate files ("self-care" beats "skills", which every file has).
   const pool = opts.candidates.filter((c) => {
-    const ap = appendixFromName(c.name);
-    return ap && appendices.has(ap.appendix);
+    const ap = candidateAppendix(c);
+    return ap !== undefined && appendices.has(ap);
   });
   const df = new Map<string, number>();
   for (const c of pool) for (const t of new Set(tokens(c.text))) if (base.has(t)) df.set(t, (df.get(t) || 0) + 1);
@@ -145,8 +149,8 @@ export function selectCitedEvidence(opts: {
   const scored: Array<{ id: string; heading: string; snippet: string; score: number; course?: string }> = [];
   for (const c of opts.candidates) {
     if (opts.excludeIds?.has(c.id)) continue;
-    const ap = appendixFromName(c.name);
-    if (!ap || !appendices.has(ap.appendix)) continue;
+    const ap = candidateAppendix(c);
+    if (ap === undefined || !appendices.has(ap)) continue;
     // A linked syllabus counts only for a course this answer names.
     let course: string | undefined;
     if (c.isLinkedPage) {

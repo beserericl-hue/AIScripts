@@ -38,6 +38,7 @@ import { extractFileText, reviewCoverage, xrefPlacement } from '../services/cshs
 import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStandardFromPath, appendixFromName, appendixRoute, appendixCitationRoute, appendixCitations } from '../services/evidenceStandardSuggester';
 import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPagesResult, LINKED_PAGE_TAG } from '../services/linkedPageEvidence';
 import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
+import { evidenceAppendix, linkedSpecsOf } from '../services/fileLibraryOrganizer';
 import { indexEvidenceFile, indexEvidenceFiles, indexAllForSubmission } from '../services/evidenceIndexer';
 import { logReviewDecisions, actorFromRequest, describeReviewItems } from '../services/reviewDecisionLog';
 import { AuditLogEntry } from '../models/AuditLogEntry';
@@ -97,7 +98,7 @@ export async function persistEvidenceDocChanges(submission: any, changed: any[])
   await Submission.updateOne({ _id: submission._id }, { $set: { 'aiReviewState.evidenceDocs': docs } });
 }
 
-async function _loadOwnedSubmission(
+export async function _loadOwnedSubmission(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<any | null> {
@@ -2238,6 +2239,22 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
     await persistAiReviewState(submission, state);
   }
 
+  // Files the upload could not place whose FOLDER names an appendix the
+  // self-study cites ("APPENDIX XVI …/week 6 scnarios.docx") are filed now with
+  // the answers that cite it — like a file named "APPENDIX XVI …".
+  const newUnplaced = added.filter((a) => a && a.fileId && !a.placedStd && !a.duplicateOf).map((a) => String(a.fileId));
+  if (newUnplaced.length) {
+    try {
+      const routed = await routeUnassignedAppendixFiles(submission, { ids: newUnplaced });
+      for (const f of routed.files) {
+        const row = added.find((a) => a && String(a.fileId) === f.id);
+        if (row) { row.placedStd = f.std; row.placedSpec = f.spec || null; row.resolvedStd = f.std; row.resolvedSpec = f.spec; row.aiSuggestionRationale = f.rationale; }
+      }
+    } catch (e: any) {
+      console.warn('[bulkAddEvidence] appendix-folder routing failed:', e?.message || e);
+    }
+  }
+
   const skipped = ((req as any).skippedFiles || []) as Array<{ fileName: string; reason: string }>;
   res.json({ ok: true, count: added.filter((a) => a.sectionId).length, added, skipped,
     duplicates: added.filter((a) => a.duplicateOf).length });
@@ -2396,6 +2413,13 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
       const k = `${String(f.standardCode)}.${f.specCode ? String(f.specCode) : ''}`;
       if (!filesByKey.has(k)) filesByKey.set(k, []);
       filesByKey.get(k)!.push(f);
+      // Also every other spec the coordinator filed it under ("Assign to Standard", several).
+      for (const ls of linkedSpecsOf(f)) {
+        const lk = `${ls.standardCode}.${ls.specCode || ''}`;
+        if (lk === k) continue;
+        if (!filesByKey.has(lk)) filesByKey.set(lk, []);
+        filesByKey.get(lk)!.push(f);
+      }
     }
   } catch (e) {
     console.warn('[coverage] could not load library evidence:', (e as any)?.message);
@@ -2425,8 +2449,10 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
       name: fixLatin1Filename(f.file?.originalName || f.url?.title || f.description || ''),
       text: String(f.metadata?.description || f.extractedText || ''),
       isLinkedPage: (f.tags || []).includes(LINKED_PAGE_TAG),
+      // Appendix by name, delivered folder or "Assign to Appendix".
+      appendix: evidenceAppendix(f)?.appendix,
     }))
-    .filter((c) => c.text.trim() && appendixFromName(c.name));
+    .filter((c) => c.text.trim() && c.appendix);
 
   const specs: Array<{ standardCode: string; specCode: string; narrativeText: string; narrativeHtml?: string; evidence: any[]; _key: string }> = [];
   for (const key of keys) {
@@ -2870,7 +2896,7 @@ export async function extractFileTextWithRetry(req: Parameters<typeof extractFil
  * FILED, not just suggested. Files whose appendix no answer cites are left for
  * the AI / coordinator. Updates the Review rail entry too.
  */
-export async function routeUnassignedAppendixFiles(submission: any): Promise<{ routed: number; checked: number; files: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> }> {
+export async function routeUnassignedAppendixFiles(submission: any, opts: { ids?: string[] } = {}): Promise<{ routed: number; checked: number; files: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> }> {
   const narratives = gatherNarrativeTuples(submission);
   const evs: any[] = await SupportingEvidence.find({
     submissionId: submission._id,
@@ -2878,6 +2904,7 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
     isCurrentVersion: { $ne: false },
     $or: [{ standardCode: { $exists: false } }, { standardCode: null }, { standardCode: '' }],
     ...notCurriculumMatrixFilter(),
+    ...(opts.ids ? { _id: { $in: opts.ids.filter((x) => mongoose.Types.ObjectId.isValid(x)) } } : {}),
   });
   const state = (submission as any).aiReviewState;
   const docs: any[] = Array.isArray(state?.evidenceDocs) ? state.evidenceDocs : [];
@@ -2885,8 +2912,13 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
   const changedDocs: any[] = [];
   let checked = 0;
   for (const ev of evs) {
-    const name = fixLatin1Filename(ev.file?.originalName || ev.url?.title || ev.description || '');
-    if (!appendixFromName(name)) continue;
+    const fileName = fixLatin1Filename(ev.file?.originalName || ev.url?.title || ev.description || '');
+    // The appendix may be named by the FOLDER the file was delivered in
+    // ("APPENDIX XVI HS 3110 …/week 6 scnarios.docx") — route it exactly like
+    // a file named "APPENDIX XVI …".
+    const ap = appendixFromName(fileName) ? null : evidenceAppendix(ev);
+    if (!appendixFromName(fileName) && !ap) continue;
+    const name = ap ? `APPENDIX ${ap.label} ${fileName}` : fileName;
     checked += 1;
     if (isCurriculumMatrixDocument(ev)) continue;
     const d = docs.find((x) => String(x.fileId || '') === String(ev._id));
@@ -2912,6 +2944,8 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
         specCode: best.specCode,
         citedIn: (best as any).citedIn || [],
         course: (best as any).course,
+        source: ap ? ap.source : 'name',
+        ...(ap?.folder ? { folder: ap.folder } : {}),
         at: new Date(),
       },
     };
@@ -2926,7 +2960,7 @@ export async function routeUnassignedAppendixFiles(submission: any): Promise<{ r
       d.aiTentative = false;
       d.referencedBySpecs = [{ std: best.standardCode, spec: best.specCode || undefined }];
     }
-    out.push({ id: String(ev._id), name, std: best.standardCode, spec: best.specCode, rationale: best.rationale });
+    out.push({ id: String(ev._id), name: fileName, std: best.standardCode, spec: best.specCode, rationale: best.rationale });
     if (d) changedDocs.push(d);
   }
   if (changedDocs.length) await persistEvidenceDocChanges(submission, changedDocs);

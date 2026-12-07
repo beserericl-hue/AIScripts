@@ -1,0 +1,308 @@
+/**
+ * File Library organisation helpers (Kennesaw, Monica — 2026-12-07).
+ *
+ *  • Appendix from the delivered FOLDER — coordinators deliver files inside
+ *    "APPENDIX XVI HS 3110 …/week 6 scnarios.docx" or "APPENDIX 4/EXTRA FILES/…":
+ *    the folder names the appendix even when the file name does not.
+ *  • Appendix catalog — every appendix the self-study's answers cite, with the
+ *    citing specifications and its course name ("Appendix XVI — HS 3110 …").
+ *  • Duplicate detection — "Podcast_Final_Rubric.docx" duplicates the filed
+ *    "APPENDIX XVI Podcast_Final_Rubric.docx" (same size, same name once the
+ *    appendix prefix / " - Copy" / " (1)" are stripped). Never deletes.
+ *  • Folder check — compare a local folder listing (path + size only, the files
+ *    are never uploaded for the check) with the library.
+ *
+ * Pure functions (no DB) so they are unit-testable; the controller wires them.
+ */
+import {
+  appendixFromName,
+  numeralToInt,
+  appendixCitations,
+  appendixCourseName,
+  NarrativeTuple,
+} from './evidenceStandardSuggester';
+
+export interface AppendixRef {
+  appendix: number;
+  /** As written ("XVI", "4"). */
+  label: string;
+  /** Where it was read: the file name, a folder of its delivered path, or a coordinator's "Assign to Appendix". */
+  source: 'name' | 'folder' | 'assigned';
+  folder?: string;
+}
+
+/** Display name of a library row (same precedence the rest of the server uses). */
+export function evidenceFileName(ev: any): string {
+  return String(ev?.file?.originalName || ev?.file?.filename || ev?.url?.title || ev?.description || '');
+}
+
+/**
+ * The appendix a file belongs to by its NAME, else by the deepest FOLDER of its
+ * delivered path that names one ("APPENDIX XVI …/Unit 2/x.docx" → XVI).
+ */
+export function appendixFromNameOrPath(name: string, sourcePath?: string | null): AppendixRef | null {
+  const byName = appendixFromName(name || '');
+  if (byName) return { appendix: byName.appendix, label: byName.label, source: 'name' };
+  const segs = String(sourcePath || '').split(/[\\/]+/).filter(Boolean);
+  segs.pop(); // the file itself
+  for (let i = segs.length - 1; i >= 0; i--) {
+    // A folder has no extension — don't let "Appendix 4.2" lose its tail.
+    const hit = appendixFromName(`${segs[i]}.dir`);
+    if (hit) return { appendix: hit.appendix, label: hit.label, source: 'folder', folder: segs[i] };
+  }
+  return null;
+}
+
+/**
+ * The appendix of a library row: a coordinator's explicit "Assign to Appendix"
+ * wins, then the file name, then the delivered folder, then an earlier
+ * automatic appendix routing.
+ */
+export function evidenceAppendix(ev: any): AppendixRef | null {
+  const route = ev?.metadata?.appendixRoute;
+  const routed = route?.appendix ? numeralToInt(String(route.appendix)) : null;
+  if (route?.source === 'assigned' && routed) return { appendix: routed, label: String(route.appendix).toUpperCase(), source: 'assigned' };
+  const hit = appendixFromNameOrPath(evidenceFileName(ev), ev?.metadata?.sourcePath);
+  if (hit) return hit;
+  if (routed) return { appendix: routed, label: String(route.appendix).toUpperCase(), source: 'assigned' };
+  return null;
+}
+
+export interface SpecRef { standardCode: string; specCode?: string }
+
+/**
+ * The EXTRA specifications a coordinator filed a file under ("Assign to
+ * Standard" with several choices) — stored on metadata.linkedSpecs; the
+ * file's own standardCode/specCode stays the first choice.
+ */
+export function linkedSpecsOf(ev: any): SpecRef[] {
+  const raw = ev?.metadata?.linkedSpecs;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r: any) => r && r.standardCode)
+    .map((r: any) => ({ standardCode: String(r.standardCode), specCode: r.specCode ? String(r.specCode) : undefined }));
+}
+
+/** Validate + de-duplicate a list of {standardCode, specCode} choices. */
+export function normalizeSpecChoices(list: any): SpecRef[] {
+  const out: SpecRef[] = [];
+  const seen = new Set<string>();
+  for (const r of Array.isArray(list) ? list : []) {
+    const std = String(r?.standardCode ?? r?.std ?? '').trim().toLowerCase();
+    const spec = String(r?.specCode ?? r?.spec ?? '').trim().toLowerCase();
+    const okStd = std === 'introduction' || (/^\d{1,2}$/.test(std) && Number(std) >= 1 && Number(std) <= 30);
+    if (!okStd) continue;
+    if (spec && (std === 'introduction' || !/^[a-z]{1,2}$/.test(spec))) continue;
+    const k = `${std}.${spec}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ standardCode: std, specCode: spec || undefined });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ catalog
+
+export interface AppendixCatalogEntry {
+  appendix: number;
+  label: string;
+  /** "Appendix XVI — HS 3110 Human Services Delivery" */
+  title: string;
+  course?: string;
+  /** "11.a", "13.a", … (numeric standard order). */
+  citedIn: string[];
+}
+
+const specOrder = (a: string, b: string): number => {
+  const [sa, pa = ''] = a.split('.');
+  const [sb, pb = ''] = b.split('.');
+  return (Number(sa) || 99) - (Number(sb) || 99) || pa.localeCompare(pb);
+};
+
+/** Every appendix the self-study's answers cite, in appendix order. */
+export function appendixCatalog(narratives: NarrativeTuple[]): AppendixCatalogEntry[] {
+  const cites = appendixCitations(narratives);
+  // The label as the self-study writes it (roman or arabic), majority vote.
+  const labelVotes = new Map<number, Map<string, number>>();
+  for (const n of narratives) {
+    for (const m of (n.content || '').matchAll(/\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi)) {
+      const a = numeralToInt(m[1]);
+      if (!a || a > 30) continue;
+      const per = labelVotes.get(a) || new Map<string, number>();
+      const l = m[1].toUpperCase();
+      per.set(l, (per.get(l) || 0) + 1);
+      labelVotes.set(a, per);
+    }
+  }
+  const out: AppendixCatalogEntry[] = [];
+  for (const [appendix, list] of cites) {
+    const votes = labelVotes.get(appendix);
+    const label = votes ? [...votes.entries()].sort((x, y) => y[1] - x[1])[0][0] : String(appendix);
+    const course = appendixCourseName(narratives, appendix);
+    const citedIn = [...new Set(list.map((c) => `${c.std}.${c.spec}`))].sort(specOrder);
+    out.push({ appendix, label, title: `Appendix ${label}${course ? ` — ${course}` : ''}`, course, citedIn });
+  }
+  return out.sort((a, b) => a.appendix - b.appendix);
+}
+
+// ---------------------------------------------------------------- duplicates
+
+/**
+ * Name used to recognise the same file under another name: extension kept,
+ * leading "APPENDIX <n> [item]" stripped, " - Copy" / " (1)" / " copy 2"
+ * suffixes stripped, case / spaces / punctuation ignored.
+ *   "APPENDIX XVI Podcast_Final_Rubric.docx" → "podcastfinalrubric.docx"
+ *   "Podcast Final Rubric (1).docx"          → "podcastfinalrubric.docx"
+ */
+export function normalizedLibraryName(name: string): string {
+  const raw = String(name || '').split(/[\\/]/).pop() || '';
+  const dot = raw.lastIndexOf('.');
+  const ext = dot > 0 && raw.length - dot <= 6 ? raw.slice(dot + 1).toLowerCase() : '';
+  let base = (ext ? raw.slice(0, dot) : raw).replace(/_+/g, ' ').trim();
+  base = base.replace(/^(?:appendix|appx|app\.)\s*[-.#:]?\s*(?:[ivxlc]+|\d{1,2}[a-z]?)(?![a-z0-9])[\s.\-:#]*(?:\d{1,2}[\s.\-:]+(?=\S))?/i, '');
+  for (let guard = 0; guard < 4; guard++) {
+    const before = base;
+    base = base
+      .replace(/\s*-\s*copy(?:\s*\(\d+\))?\s*$/i, '')
+      .replace(/\s+copy(?:\s*\d+)?\s*$/i, '')
+      .replace(/\s*\(\d+\)\s*$/, '')
+      .trim();
+    if (base === before) break;
+  }
+  const key = base.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return ext ? `${key}.${ext}` : key;
+}
+
+export interface LibraryFileLite {
+  id: string;
+  name: string;
+  size: number;
+  s3Key?: string;
+  contentHash?: string;
+  standardCode?: string;
+  specCode?: string;
+  sourcePath?: string;
+  createdAt?: Date | string;
+}
+
+export interface DuplicateInfo {
+  id: string;
+  name: string;
+  standardCode?: string;
+  specCode?: string;
+}
+
+/** Library row → LibraryFileLite (files only — links have no bytes to compare). */
+export function toLibraryFileLite(ev: any): LibraryFileLite | null {
+  if (!ev || ev.evidenceType === 'url' || !ev.file) return null;
+  return {
+    id: String(ev._id),
+    name: evidenceFileName(ev),
+    size: Number(ev.file?.size || 0),
+    s3Key: ev.file?.s3Key || undefined,
+    contentHash: ev.file?.contentHash || ev.file?.sha256 || ev.file?.etag || undefined,
+    standardCode: ev.standardCode || undefined,
+    specCode: ev.specCode || undefined,
+    sourcePath: ev.metadata?.sourcePath || undefined,
+    createdAt: ev.createdAt,
+  };
+}
+
+/**
+ * Files that duplicate another library file → the file they duplicate. Same
+ * size + same normalised name (or the same content hash). Rows sharing one
+ * stored object (same s3Key) are the SAME upload linked to several specs, not
+ * duplicates. The kept "original" is the filed one, else the oldest.
+ */
+export function findDuplicates(files: LibraryFileLite[]): Map<string, DuplicateInfo> {
+  const groups = new Map<string, LibraryFileLite[]>();
+  const add = (k: string, f: LibraryFileLite) => {
+    const g = groups.get(k) || [];
+    if (!g.includes(f)) g.push(f);
+    groups.set(k, g);
+  };
+  for (const f of files) {
+    if (f.size > 0) {
+      const key = normalizedLibraryName(f.name);
+      if (key && key !== '.') add(`n|${f.size}|${key}`, f);
+    }
+    if (f.contentHash) add(`h|${f.contentHash}`, f);
+  }
+  const rank = (f: LibraryFileLite) => [
+    f.standardCode ? 0 : 1,
+    appendixFromName(f.name) ? 0 : 1, // the appendix-prefixed name is the coordinator's filed copy
+    f.createdAt ? new Date(f.createdAt).getTime() : Number.MAX_SAFE_INTEGER,
+  ];
+  const out = new Map<string, DuplicateInfo>();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const sorted = [...g].sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+      return a.id.localeCompare(b.id);
+    });
+    const keep = sorted[0];
+    for (const f of sorted.slice(1)) {
+      if (f.s3Key && keep.s3Key && f.s3Key === keep.s3Key) continue;
+      if (out.has(f.id) || out.has(keep.id)) continue;
+      out.set(f.id, { id: keep.id, name: keep.name, standardCode: keep.standardCode, specCode: keep.specCode });
+    }
+  }
+  return out;
+}
+
+// --------------------------------------------------------------- folder check
+
+export interface LocalFileEntry { path: string; size: number }
+export interface FolderCheckResult {
+  present: Array<LocalFileEntry & { match: DuplicateInfo }>;
+  missing: Array<LocalFileEntry & { sameNameDifferentSize?: DuplicateInfo }>;
+  notInFolder: Array<DuplicateInfo & { size: number; sourcePath?: string }>;
+}
+
+/**
+ * Compare a local folder listing with the library. A local file is "already in
+ * the library" when a library file has the same size and the same normalised
+ * name (an "APPENDIX XVI " prefix or " (1)" suffix doesn't matter). Rows that
+ * share one stored object count once.
+ */
+export function compareFolderWithLibrary(local: LocalFileEntry[], library: LibraryFileLite[]): FolderCheckResult {
+  // One entry per stored object (per-spec link copies share the s3Key).
+  const seenKey = new Set<string>();
+  const lib = library.filter((f) => {
+    const k = f.s3Key || `id:${f.id}`;
+    if (seenKey.has(k)) return false;
+    seenKey.add(k);
+    return true;
+  });
+  const byNameSize = new Map<string, LibraryFileLite[]>();
+  const byName = new Map<string, LibraryFileLite[]>();
+  for (const f of lib) {
+    const n = normalizedLibraryName(f.name);
+    const k = `${f.size}|${n}`;
+    byNameSize.set(k, [...(byNameSize.get(k) || []), f]);
+    byName.set(n, [...(byName.get(n) || []), f]);
+  }
+  const used = new Set<string>();
+  const info = (f: LibraryFileLite): DuplicateInfo => ({ id: f.id, name: f.name, standardCode: f.standardCode, specCode: f.specCode });
+  const out: FolderCheckResult = { present: [], missing: [], notInFolder: [] };
+  for (const e of local) {
+    const name = String(e.path || '').split(/[\\/]/).pop() || '';
+    const n = normalizedLibraryName(name);
+    const cands = byNameSize.get(`${Number(e.size) || 0}|${n}`) || [];
+    // Prefer a library file delivered from the same relative path.
+    const tail = String(e.path || '').replace(/\\/g, '/').toLowerCase();
+    const hit = cands.find((f) => f.sourcePath && tail.endsWith(String(f.sourcePath).toLowerCase())) || cands.find((f) => !used.has(f.id)) || cands[0];
+    if (hit) {
+      used.add(hit.id);
+      out.present.push({ path: e.path, size: Number(e.size) || 0, match: info(hit) });
+    } else {
+      const other = (byName.get(n) || [])[0];
+      out.missing.push({ path: e.path, size: Number(e.size) || 0, ...(other ? { sameNameDifferentSize: info(other) } : {}) });
+    }
+  }
+  for (const f of lib) {
+    if (!used.has(f.id)) out.notInFolder.push({ ...info(f), size: f.size, sourcePath: f.sourcePath });
+  }
+  return out;
+}
