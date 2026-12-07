@@ -213,6 +213,16 @@ function bucketCount(b: SpecBucket): number {
   return b.narratives.length + b.evidenceText.length + b.evidenceFiles.length;
 }
 
+/** Plain-language breakdown of the rail's item count. */
+export function countTooltip(b: SpecBucket): string {
+  const parts: string[] = [];
+  const n = b.narratives.length, t = b.evidenceText.length, f = b.evidenceFiles.length;
+  if (n) parts.push(`${n} piece${n === 1 ? '' : 's'} of answer text`);
+  if (t) parts.push(`${t} evidence excerpt${t === 1 ? '' : 's'}`);
+  if (f) parts.push(`${f} supporting file${f === 1 ? '' : 's'}`);
+  return `${n + t + f} items found for this specification in your import: ${parts.join(', ')}. Click to review them.`;
+}
+
 export function SpecRail({
   buckets,
   tags,
@@ -559,7 +569,15 @@ export function SpecRail({
                             <SpecPartsBadge submissionId={submissionId} standardCode={b.standardCode} specCode={b.specCode} />
                           )}
                           {count > 0 && (
-                            <span className="rounded bg-cshse-200 px-1.5 text-cshse-800">{count}</span>
+                            // Kennesaw 2026-12-07: "what do 6, 10, 6, 1 mean?" — say it.
+                            <span
+                              className="rounded bg-cshse-200 px-1.5 text-cshse-800"
+                              data-testid="rail-item-count"
+                              title={countTooltip(b)}
+                              aria-label={countTooltip(b)}
+                            >
+                              {count}
+                            </span>
                           )}
                           {covState !== 'none' && (
                             // Hovering the dot explains WHY this color — the
