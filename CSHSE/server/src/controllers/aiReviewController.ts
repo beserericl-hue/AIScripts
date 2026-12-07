@@ -2408,11 +2408,21 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
     }).lean();
     // A curriculum matrix is never coverage evidence.
     allLibFiles = withoutCurriculumMatrixDocuments(libFiles);
+    const libById = new Map(allLibFiles.map((f: any) => [String(f._id), f]));
     for (const f of allLibFiles) {
+      // A file linked to an appendix FILE is read wherever that appendix is filed.
+      const parent = f?.metadata?.appendixParentId ? libById.get(String(f.metadata.appendixParentId)) : null;
+      if (parent && parent.standardCode) {
+        for (const ref of [{ standardCode: parent.standardCode, specCode: parent.specCode }, ...linkedSpecsOf(parent)]) {
+          const pk = `${String(ref.standardCode)}.${ref.specCode ? String(ref.specCode) : ''}`;
+          if (!filesByKey.has(pk)) filesByKey.set(pk, []);
+          if (!filesByKey.get(pk)!.includes(f)) filesByKey.get(pk)!.push(f);
+        }
+      }
       if (!f.standardCode) continue;
       const k = `${String(f.standardCode)}.${f.specCode ? String(f.specCode) : ''}`;
       if (!filesByKey.has(k)) filesByKey.set(k, []);
-      filesByKey.get(k)!.push(f);
+      if (!filesByKey.get(k)!.includes(f)) filesByKey.get(k)!.push(f);
       // Also every other spec the coordinator filed it under ("Assign to Standard", several).
       for (const ls of linkedSpecsOf(f)) {
         const lk = `${ls.standardCode}.${ls.specCode || ''}`;
@@ -2449,8 +2459,9 @@ export async function assessCoverageForKeys(submissionId: string, keys: string[]
       name: fixLatin1Filename(f.file?.originalName || f.url?.title || f.description || ''),
       text: String(f.metadata?.description || f.extractedText || ''),
       isLinkedPage: (f.tags || []).includes(LINKED_PAGE_TAG),
-      // Appendix by name, delivered folder or "Assign to Appendix".
-      appendix: evidenceAppendix(f)?.appendix,
+      // Appendix by name, delivered folder or "Assign to Appendix" — or, for a
+      // file linked to an appendix FILE, that appendix.
+      appendix: evidenceAppendix(f)?.appendix ?? (f?.metadata?.appendixParentId ? evidenceAppendix(allLibFiles.find((p: any) => String(p._id) === String(f.metadata.appendixParentId)))?.appendix : undefined),
     }))
     .filter((c) => c.text.trim() && c.appendix);
 

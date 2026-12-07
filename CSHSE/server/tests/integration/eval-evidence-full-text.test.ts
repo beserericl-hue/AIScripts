@@ -101,3 +101,30 @@ describe('evaluator evidence', () => {
   });
 });
 
+
+describe('files linked to an appendix file', () => {
+  it('POSITIVE: the AI evaluation of a spec reads the files linked to its appendix file; NEGATIVE: not the files linked to another spec\'s appendix', async () => {
+    const { sub, mk } = await seed();
+    const appx: any = await mk('APPENDIX III 2 Advisory Board.docx', 'Advisory board overview.', true);
+    const other: any = await SupportingEvidence.create({
+      institutionId: sub.institutionId, submissionId: sub._id, uploadedBy: sub.submitterId, evidenceType: 'document',
+      standardCode: '9', specCode: 'a',
+      file: { filename: 'APPENDIX IX Matrix notes.docx', originalName: 'APPENDIX IX Matrix notes.docx', mimeType: 'application/pdf', size: 10, storageType: 's3', uploadedBy: sub.submitterId },
+      description: 'x', metadata: { description: 'Other appendix.' },
+    } as any);
+    const child = (name: string, text: string, parentId: any) => SupportingEvidence.create({
+      institutionId: sub.institutionId, submissionId: sub._id, uploadedBy: sub.submitterId, evidenceType: 'document',
+      file: { filename: name, originalName: name, mimeType: 'application/pdf', size: 10, storageType: 's3', uploadedBy: sub.submitterId },
+      description: name, metadata: { description: text, appendixParentId: String(parentId) },
+    } as any);
+    // Filed under another spec so only the link can bring it in.
+    const k1: any = await child('2026 March minutes.pdf', 'Minutes of March 25 2026 LINKED-CHILD-END', appx._id);
+    await SupportingEvidence.updateOne({ _id: k1._id }, { $set: { standardCode: '12', specCode: 'b' } });
+    await child('Matrix appendix handout.pdf', 'OTHER-CHILD-END', other._id);
+    const spy = vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementation(async (req: any) => passing(req) as any);
+    await new ValidationService().validateSection({ submissionId: String(sub._id), standardCode: '3', specCode: 'b' });
+    const joined = (spy.mock.calls[0][0].supportingEvidenceText as string[]).join('\n');
+    expect(joined).toContain('LINKED-CHILD-END');
+    expect(joined).not.toContain('OTHER-CHILD-END');
+  });
+});

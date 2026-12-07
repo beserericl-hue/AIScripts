@@ -80,8 +80,21 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
   const lites = evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
   const dups = findDuplicates(lites);
   const byId = new Map(evs.map((e: any) => [String(e._id), e]));
+  const byIdAll = byId;
+  // Files linked to an appendix FILE (metadata.appendixParentId) — shown with it.
+  const childrenOf = new Map<string, Array<{ id: string; name: string; size: number }>>();
+  for (const ev of evs) {
+    const pid = ev?.metadata?.appendixParentId ? String(ev.metadata.appendixParentId) : '';
+    if (!pid || !byIdAll.has(pid)) continue;
+    const list = childrenOf.get(pid) || [];
+    list.push({ id: String(ev._id), name: evidenceFileName(ev), size: Number(ev.file?.size || 0) });
+    childrenOf.set(pid, list);
+  }
+  for (const l of childrenOf.values()) l.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const files = evs.map((ev: any) => {
     const id = String(ev._id);
+    const pid = ev?.metadata?.appendixParentId ? String(ev.metadata.appendixParentId) : '';
+    const parent = pid ? byIdAll.get(pid) : undefined;
     const ap = evidenceAppendix(ev);
     const cat = ap ? byNumber.get(ap.appendix) : undefined;
     const dup = dups.get(id);
@@ -89,6 +102,8 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
     const unassigned = !ev.standardCode && !isCurriculumMatrixDocument(ev);
     return {
       id,
+      appendixParent: parent ? { id: pid, name: evidenceFileName(parent), appendix: evidenceAppendix(parent)?.label || null } : null,
+      linkedFiles: childrenOf.get(id) || [],
       appendix: ap ? { ...ap, title: cat?.title || `Appendix ${ap.label}`, citedIn: cat?.citedIn || [] } : null,
       // "Appendix XVI → 11.a, 13.a, 16.c … [Accept]" for a file not filed yet.
       appendixSuggestion: unassigned && ap && cat ? { appendix: ap.appendix, label: cat.label, title: cat.title, citedIn: cat.citedIn, source: ap.source, folder: ap.folder } : null,
@@ -252,4 +267,70 @@ export async function compareFolder(req: AuthedRequest, res: Response): Promise<
       notInFolder: result.notInFolder.length,
     },
   });
+}
+
+/**
+ * PUT /api/submissions/:submissionId/evidence-library/:evidenceId/appendix-parent  { parentId | null }
+ * Link a file to an APPENDIX FILE (Kennesaw, 2026-12-07): a rubric, a handout,
+ * a recording that belongs to "APPENDIX XVI HS 3110 Course.docx". The appendix
+ * then lists its linked files, and the AI reads them with the appendix.
+ * parentId null unlinks. One level only: an appendix file is never itself linked.
+ */
+export async function setAppendixParent(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await loadForWrite(req, res);
+  if (!submission) return;
+  const { evidenceId } = req.params;
+  const parentId = req.body?.parentId == null || req.body?.parentId === '' ? null : String(req.body.parentId);
+  if (!mongoose.Types.ObjectId.isValid(evidenceId) || (parentId && !mongoose.Types.ObjectId.isValid(parentId))) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const live = { submissionId: submission._id, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false } };
+  const ev: any = await SupportingEvidence.findOne({ _id: evidenceId, ...live });
+  if (!ev) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const meta = ev.metadata?.toObject ? ev.metadata.toObject() : ev.metadata || {};
+  if (!parentId) {
+    delete meta.appendixParentId;
+    ev.metadata = meta;
+    ev.markModified('metadata');
+    await ev.save();
+    res.json({ ok: true, evidenceId: String(ev._id), parent: null });
+    return;
+  }
+  if (parentId === String(ev._id)) {
+    res.status(400).json({ error: 'A file cannot be linked to itself.' });
+    return;
+  }
+  const parent: any = await SupportingEvidence.findOne({ _id: parentId, ...live }).lean();
+  if (!parent) {
+    res.status(404).json({ error: 'That appendix file is not in the library.' });
+    return;
+  }
+  if (!evidenceAppendix(parent)) {
+    res.status(400).json({ error: `“${evidenceFileName(parent)}” is not an appendix file. Choose a file whose name or folder starts with "APPENDIX …".` });
+    return;
+  }
+  if (parent?.metadata?.appendixParentId) {
+    res.status(400).json({ error: `“${evidenceFileName(parent)}” is itself linked to another appendix file. Link to that appendix file instead.` });
+    return;
+  }
+  const hasChildren = await SupportingEvidence.exists({ ...live, 'metadata.appendixParentId': String(ev._id) });
+  if (hasChildren) {
+    res.status(400).json({ error: 'Other files are linked to this file. Unlink them first.' });
+    return;
+  }
+  ev.metadata = { ...meta, appendixParentId: String(parent._id) };
+  ev.markModified('metadata');
+  // A file not filed anywhere yet goes where its appendix is filed — it no
+  // longer counts as "unassigned" (which blocks submit).
+  if (!ev.standardCode && parent.standardCode) {
+    ev.standardCode = parent.standardCode;
+    ev.specCode = parent.specCode || undefined;
+    ev.tags = Array.from(new Set([...(ev.tags || []), 'appendix-linked']));
+  }
+  await ev.save();
+  res.json({ ok: true, evidenceId: String(ev._id), parent: { id: String(parent._id), name: evidenceFileName(parent) } });
 }

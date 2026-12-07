@@ -26,7 +26,8 @@ import {
   updateProgramLevel
 } from '../controllers/submissionController';
 import { authenticate } from '../middleware/auth';
-import { getLibraryInsights, assignEvidenceToAppendix, setEvidenceSpecs, compareFolder } from '../controllers/fileLibraryController';
+import { getLibraryInsights, assignEvidenceToAppendix, setEvidenceSpecs,
+  setAppendixParent, compareFolder } from '../controllers/fileLibraryController';
 import { submissionLockout } from '../middleware/submissionLockout';
 import multer from 'multer';
 import { utf8Upload } from '../middleware/utf8Upload';
@@ -237,6 +238,7 @@ router.get('/:submissionId/evidence-library/insights', getLibraryInsights);
 router.post('/:submissionId/evidence-library/compare-folder', compareFolder);
 router.post('/:submissionId/evidence-library/:evidenceId/assign-appendix', submissionLockout, assignEvidenceToAppendix);
 router.put('/:submissionId/evidence-library/:evidenceId/specs', submissionLockout, setEvidenceSpecs);
+router.put('/:submissionId/evidence-library/:evidenceId/appendix-parent', submissionLockout, setAppendixParent);
 router.post('/:submissionId/evidence/fetch-linked-pages', submissionLockout, fetchLinkedPages);
 router.post('/:submissionId/evidence/accept-ai-placements', submissionLockout, acceptAiPlacements);
 // Re-read (with OCR) library files that have no extracted text — screenshots, scans, timed-out extractions.
