@@ -53,7 +53,6 @@ describe('Bug 1 — part items highlight only their own text', () => {
       standard: '4',
     });
     expect(r.kind).toBe('anchor');
-    expect(r.how).toBe('part-in-parent-anchor');
     expect(texts(r.blocks)).toEqual(['4b 1. A history of program evaluations', P1_ANSWER_A, P1_ANSWER_B]);
     expect(texts(r.blocks).join(' ')).not.toMatch(/4b 2|methodology combines/);
   });
@@ -77,17 +76,52 @@ describe('Bug 1 — part items highlight only their own text', () => {
       <p>12b 1. Small groups</p><p>${a}</p><p>${b}</p>
       <p>12b 2. Theories of group dynamics and group process</p><p>${c}</p>`);
     const r = locateInSource(root, { sectionId: 'job1:12.b::part-1', text: `Small groups\n\n${a}\n${b}`, standard: '12' });
-    expect(r.kind).toBe('fuzzy');
+    expect(r.kind).toBe('anchor'); // "located": all of its text is there
     expect(texts(r.blocks)).toEqual(['12b 1. Small groups', a, b]);
   });
 
-  it('NEGATIVE: a non-part item with its own anchor still highlights its WHOLE anchor', () => {
-    const root = mount(SPEC_4B);
-    const r = locateInSource(root, { sectionId: 'job1:4.b', text: P1_ANSWER_A, standard: '4' });
+  it('POSITIVE (Kennesaw 4b): an anchor cut short at import highlights ALL of the item\'s corrected text, not just the stale anchor', () => {
+    // The parser's 4b anchor ended at the first paragraph; the item's text was
+    // later repaired to include the numbered list that follows it.
+    const root = mount(`
+      <section data-section-id="job1:4.b"><h3>4b. Describe how each condition has been addressed.</h3><p>${P1_ANSWER_A}</p></section>
+      <p>1. ${P1_ANSWER_B}</p><p>2. ${P2_ANSWER}</p>
+      <p>4c. Describe any changes in the program since the last accreditation.</p><p>Unrelated text about 4c that must not be highlighted at all.</p>`);
+    const r = locateInSource(root, { sectionId: 'job1:4.b', text: `${P1_ANSWER_A}\n1. ${P1_ANSWER_B}\n2. ${P2_ANSWER}`, standard: '4' });
     expect(r.kind).toBe('anchor');
-    expect(r.how).toBe('anchor-whole');
-    expect(r.blocks).toHaveLength(1);
-    expect(r.blocks[0].getAttribute('data-section-id')).toBe('job1:4.b');
+    expect(texts(r.blocks)).toEqual(['4b. Describe how each condition has been addressed.', P1_ANSWER_A, `1. ${P1_ANSWER_B}`, `2. ${P2_ANSWER}`]);
+  });
+
+  it('NEGATIVE (Kennesaw 10b): an anchor that holds MORE than the item (the curriculum block) highlights only the item\'s text', () => {
+    const extra = 'CURRICULUM: BACCALAUREATE DEGREE';
+    const boiler = 'The paragraph preceding each standard describes the context for the standard and its specifications.';
+    const root = mount(`
+      <section data-section-id="job1:10.b"><h3>10b. Describe how students receive this information</h3>
+      <p>${P1_ANSWER_A}</p><p>${P1_ANSWER_B}</p><p>${extra}</p><p>${boiler}</p></section>`);
+    const r = locateInSource(root, { sectionId: 'job1:10.b', text: `${P1_ANSWER_A}\n\n${P1_ANSWER_B}`, standard: '10' });
+    expect(texts(r.blocks)).toEqual(['10b. Describe how students receive this information', P1_ANSWER_A, P1_ANSWER_B]);
+    expect(texts(r.blocks).join(' ')).not.toMatch(/CURRICULUM|paragraph preceding/);
+  });
+
+  it('NEGATIVE: an item edited away from its source shows its section as a best-effort match, never "located"', () => {
+    const root = mount(SPEC_4B);
+    const r = locateInSource(root, { sectionId: 'job1:4.b', text: 'The coordinator rewrote this answer entirely; none of these words are in the imported document.', standard: '4' });
+    expect(r.kind).not.toBe('anchor');
+  });
+
+  it('POSITIVE (Kennesaw 16.c.5 / 16.c.6): parts that share their course lists each open on their own heading ("16 C.2 …", "16.3 …")', () => {
+    const list = 'See Appendix XI HS 2100 Overview of Human Services Course: PowerPoints, lectures, sample papers, assignments, quizzes etc.';
+    const g = 'Students co-facilitate a support group in HS 3110 and debrief each session with the instructor.';
+    const c = 'Students consult with agency supervisors on case plans and document each consultation in their logs.';
+    const root = mount(`<section data-section-id="j:16.c">
+      <p>16 C.2 Knowledge and Skill Development in Group Facilitation.</p><p>Response</p><p>${list}</p><p>${g}</p>
+      <p>16.3 Knowledge and Skill Development in Use of Consultation.</p><p>Response</p><p>${list}</p><p>${c}</p></section>`);
+    const p5 = locateInSource(root, { sectionId: 'j:16.c::part-5', text: `16 C.2 Knowledge and Skill Development in Group Facilitation.\n\nResponse\n\n${list}\n\n${g}`, standard: '16' });
+    const p6 = locateInSource(root, { sectionId: 'j:16.c::part-6', text: `16.3 Knowledge and Skill Development in Use of Consultation.\n\nResponse\n\n${list}\n\n${c}`, standard: '16' });
+    expect(texts(p5.blocks)[0]).toMatch(/^16 C\.2/);
+    expect(texts(p5.blocks).join(' ')).not.toMatch(/Consultation|consult with agency/);
+    expect(texts(p6.blocks)[0]).toMatch(/^16\.3/);
+    expect(texts(p6.blocks).join(' ')).not.toMatch(/co-facilitate/);
   });
 
   it('NEGATIVE: a part whose text is not in its parent anchor falls back to its own anchor', () => {
@@ -113,8 +147,7 @@ describe('Bug 2 — repeated boilerplate matches inside the item\'s own standard
   it('POSITIVE: Standard 11 introduction (boilerplate text) is located in Standard 11, not Standard 8', () => {
     const root = mount(twoStandards());
     const r = locateInSource(root, { sectionId: 'intro-11', text: BOILER, standard: '11' });
-    expect(r.kind).toBe('fuzzy');
-    expect(r.how).toBe('standard-region');
+    expect(r.kind).toBe('anchor');
     const all = leafBlocks(root);
     const i11 = all.findIndex((b) => /^Standard 11/.test(b.textContent || ''));
     expect(all.indexOf(r.blocks[0])).toBeGreaterThan(i11);
@@ -126,7 +159,7 @@ describe('Bug 2 — repeated boilerplate matches inside the item\'s own standard
       <p>Standard 14: Curriculum</p><p>Course syllabi and materials across 8 courses are included in Appendix B for review.</p>
       <p>Standard 20: Field Experience</p><p>20d. ${fix}</p>`);
     const r = locateInSource(root, { sectionId: 'correction-abc', text: fix, standard: '20' });
-    expect(r.kind).toBe('fuzzy');
+    expect(r.kind).toBe('anchor');
     expect(texts(r.blocks)[0]).toContain('Field placement supervisors');
   });
 
@@ -156,7 +189,7 @@ describe('Bug 2 — repeated boilerplate matches inside the item\'s own standard
     for (const standard of [null, '11', '3']) {
       const root = mount(twoStandards());
       const r = locateInSource(root, { sectionId: 'x', text: uniq, standard });
-      expect(r.kind).toBe('fuzzy');
+      expect(r.kind).toBe('anchor');
       expect(texts(r.blocks)).toEqual([`11a. ${uniq}`]);
     }
   });
@@ -164,8 +197,9 @@ describe('Bug 2 — repeated boilerplate matches inside the item\'s own standard
   it('NEGATIVE: with no standard known, boilerplate still resolves (first occurrence, legacy behaviour)', () => {
     const root = mount(twoStandards());
     const r = locateInSource(root, { sectionId: null, text: BOILER });
-    expect(r.kind).toBe('fuzzy');
-    expect(r.how).toBe('document');
+    expect(r.kind).toBe('anchor');
+    const all = leafBlocks(root);
+    expect(all.indexOf(r.blocks[r.blocks.length - 1])).toBeLessThan(all.findIndex((b) => /^Standard 11/.test(b.textContent || '')));
   });
 
   it('standardRegions skips table-of-contents stubs and spans to the next standard', () => {
