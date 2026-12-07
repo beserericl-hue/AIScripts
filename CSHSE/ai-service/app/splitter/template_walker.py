@@ -155,6 +155,17 @@ _RESPONSE_MARKER_RE = re.compile(r"^\s*Response\s*:\s*", re.IGNORECASE)
 _CONTEXT_MARKER_RE = re.compile(r"^\s*Context\s*:", re.IGNORECASE)
 # Roman-numeral PART header of the official template ("II. CURRICULUM: …").
 _PART_HEADER_RE = re.compile(r"^\s*(?:I{1,3}|IV|V)\.\s+[A-Z][A-Z ,:&'-]{6,}$")
+# The CURRICULUM part header ("II. CURRICULUM: BACCALAUREATE DEGREE"). Word
+# auto-numbering often drops the "II." from the text (Kennesaw), so the Roman
+# numeral is optional here. What follows it — after the template's own
+# instructions — is the program's answer for the whole curriculum (matrix,
+# course list), which belongs to the FIRST curriculum standard's introduction.
+_CURRICULUM_HEADER_RE = re.compile(
+    r"^\s*(?:(?:I{1,3}|IV|V)\.\s+)?CURRICULUM\s*:\s*(?:ASSOCIATE|BACCALAUREATE|BACHELOR'?S?|MASTER'?S?)\b[A-Z' ]*$",
+    re.IGNORECASE,
+)
+# "Response" / "Response:" on its own line (with or without the colon).
+_RESPONSE_LINE_RE = re.compile(r"^\s*Response\s*:?\s*", re.IGNORECASE)
 
 # Placeholder responses the institution hasn't filled in.
 _PLACEHOLDER_RE = re.compile(
@@ -206,6 +217,9 @@ class TemplateSection:
     # Rich-HTML body parts (paragraphs with hyperlinks/images + inline tables)
     # in document order — the faithful narrative content for the editor.
     body_html_parts: list[str] = field(default_factory=list)
+    # The program's answer under the CURRICULUM part header — routed to the
+    # introduction of the next Standard (the first curriculum standard).
+    curriculum_intro: bool = False
 
     @property
     def body_html(self) -> str:
@@ -1107,6 +1121,8 @@ def walk_template_blocks(
     # text up to the next heading). These paragraphs are skipped so they never
     # bleed into a spec's response — see _CONTEXT_MARKER_RE.
     in_standard_descriptor = False
+    # True between a CURRICULUM part header and the program's "Response" line.
+    in_curriculum_preamble = False
 
     for idx, block in enumerate(blocks):
         if block and block[0] == "table":
@@ -1180,10 +1196,48 @@ def walk_template_blocks(
             not in_introduction
             and has_standards_region
             and current_spec_section is not None
-            and _PART_HEADER_RE.match(text)
+            and (_PART_HEADER_RE.match(text) or _CURRICULUM_HEADER_RE.match(text))
         ):
+            if _CURRICULUM_HEADER_RE.match(text):
+                # Kennesaw 10.b swallowed the curriculum header, the template's
+                # instructions and the program's curriculum answer (matrix +
+                # course appendix list). Close the spec; collect the answer
+                # (after its "Response" line) for the next Standard's intro.
+                if current is not None:
+                    current.placeholder = _is_placeholder(current.body_paragraphs)
+                    sections.append(current)
+                current = TemplateSection(
+                    paragraph_index=idx,
+                    heading=text,
+                    body_paragraphs=[],
+                    standard_hint=None,
+                    spec_hint=None,
+                    placeholder=False,
+                    curriculum_intro=True,
+                )
+                current_spec_section = current
+                in_curriculum_preamble = True
+                in_standard_descriptor = False
+                continue
             in_standard_descriptor = True
             continue
+
+        if in_curriculum_preamble:
+            # Template instructions between the header and the program's
+            # "Response" are not the program's words — skip them.
+            _hit = _match_heading(text)
+            if _hit is not None and _is_real_break(
+                _hit, text, current_spec_section, in_introduction, has_standards_region
+            ):
+                in_curriculum_preamble = False  # no response given — fall through
+            elif _RESPONSE_LINE_RE.match(text):
+                in_curriculum_preamble = False
+                text = _RESPONSE_LINE_RE.sub("", text).strip()
+                if not text:
+                    continue
+                para_html = ""
+            else:
+                continue
 
         if in_standard_descriptor:
             # Skip descriptor lines until the next real spec/standard heading.
@@ -1298,6 +1352,15 @@ def walk_template_blocks(
         current.placeholder = _is_placeholder(current.body_paragraphs)
         sections.append(current)
 
+    # The curriculum answer introduces the first curriculum Standard (the next
+    # "Standard N:" root after it) — Standard 11 on the associate/bacc forms.
+    for k, sec in enumerate(sections):
+        if not sec.curriculum_intro:
+            continue
+        for nxt in sections[k + 1:]:
+            if nxt.standard_hint and not nxt.spec_hint and re.match(r"^\s*Standard\b", nxt.heading, re.IGNORECASE):
+                sec.standard_hint = nxt.standard_hint
+                break
     return sections
 
 
@@ -1353,8 +1416,8 @@ def walk_template_docx(
             flags["templateStandardHint"] = ""
             flags["templateSpecHint"] = ""
             flags["templateIntroductionHint"] = "introduction:document"
-        elif raw.standard_hint and not raw.spec_hint and re.match(
-            r"^\s*Standard\b", raw.heading, re.IGNORECASE
+        elif raw.standard_hint and not raw.spec_hint and (
+            raw.curriculum_intro or re.match(r"^\s*Standard\b", raw.heading, re.IGNORECASE)
         ):
             # A Standard ROOT ("Standard 1: …the program shall…") — the
             # normative sentence + Context framing is NOT a spec response;
