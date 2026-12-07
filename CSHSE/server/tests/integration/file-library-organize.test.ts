@@ -61,7 +61,7 @@ async function setup() {
     file: { filename: name, originalName: name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: extra.size ?? 100, s3Key: extra.s3Key ?? `key/${name}/${Math.random()}`, storageType: 's3', uploadedBy: user._id },
     ...(extra.standardCode ? { standardCode: extra.standardCode, specCode: extra.specCode } : {}),
     metadata: extra.metadata || {},
-    isCurrentVersion: true, isDeleted: false,
+    isCurrentVersion: extra.isCurrentVersion ?? true, isDeleted: false,
   });
   return { inst, sub, user, token: signTokenFor(user), mk };
 }
@@ -228,12 +228,49 @@ describe('6. check a folder against the library', () => {
         { path: 'KSU/APPENDIX XVI/APPENDIX XVI Podcast_Final_Rubric - Copy.docx', size: 1 },
       ] });
     expect(r.status).toBe(200);
-    expect(r.body.counts).toEqual({ present: 1, missing: 2, notInFolder: 1 });
+    expect(r.body.counts).toMatchObject({ folder: 3, present: 1, missing: 1, changed: 1, notInFolder: 1 });
+    expect(r.body.allGood).toBe(false);
     expect(r.body.present[0]).toMatchObject({ path: 'KSU/APPENDIX XVI/Podcast_Final_Rubric.docx', match: { id: String(filed._id), standardCode: '16' } });
     expect(r.body.missing.map((m: any) => m.path)).toContain('KSU/APPENDIX XVI/New lecture.pptx');
-    // Same name, different size → missing, with the library file pointed out.
-    expect(r.body.missing.find((m: any) => /Copy/.test(m.path)).sameNameDifferentSize).toMatchObject({ id: String(filed._id) });
+    // Same name, different size → a DIFFERENT VERSION, never offered for upload.
+    expect(r.body.missing.map((m: any) => m.path)).not.toContain('KSU/APPENDIX XVI/APPENDIX XVI Podcast_Final_Rubric - Copy.docx');
+    expect(r.body.changed[0]).toMatchObject({ path: 'KSU/APPENDIX XVI/APPENDIX XVI Podcast_Final_Rubric - Copy.docx', library: { id: String(filed._id), size: 2048 } });
     expect(r.body.notInFolder[0]).toMatchObject({ id: String(libOnly._id), name: 'Old brochure.pdf' });
+  });
+
+  it('POSITIVE: a complete folder with no duplicates or replacements is "all good"', async () => {
+    const { sub, token, mk } = await setup();
+    await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 2048, standardCode: '16', specCode: 'c' });
+    await mk('Learning Contract.pdf', { size: 300, standardCode: '21', specCode: 'a' });
+    // An identical re-upload that replaced an older copy: nothing was lost.
+    await mk('Learning Contract.pdf', { size: 300, standardCode: '21', specCode: 'a', isCurrentVersion: false });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/compare-folder`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ files: [
+        { path: 'KSU/APPENDIX XVI/Podcast_Final_Rubric.docx', size: 2048 },
+        { path: 'KSU/APPENDIX XXI/Learning Contract.pdf', size: 300 },
+      ] });
+    expect(r.body.counts).toMatchObject({ folder: 2, present: 2, missing: 0, changed: 0, folderDuplicates: 0, libraryDuplicates: 0, replaced: 1, replacedDifferent: 0 });
+    expect(r.body.allGood).toBe(true);
+  });
+
+  it('NEGATIVE: duplicates in the folder or library and a replacement that lost a different file are all reported', async () => {
+    const { sub, token, mk } = await setup();
+    await mk('Syllabus.pdf', { size: 500, standardCode: '11', specCode: 'a' });
+    await mk('APPENDIX XVI Syllabus.pdf', { size: 500 }); // library duplicate (same name once the prefix is ignored, same size)
+    const lost = await mk('Minutes.docx', { size: 111, standardCode: '3', specCode: 'b', isCurrentVersion: false });
+    await mk('Minutes.docx', { size: 999, standardCode: '3', specCode: 'b' });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/compare-folder`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ files: [
+        { path: 'KSU/APPENDIX 4/Syllabus.pdf', size: 500 },
+        { path: 'KSU/APPENDIX 10/Syllabus.pdf', size: 500 },
+        { path: 'KSU/APPENDIX III/Minutes.docx', size: 999 },
+      ] });
+    expect(r.body.allGood).toBe(false);
+    expect(r.body.folderDuplicates).toEqual([{ name: 'Syllabus.pdf', size: 500, paths: ['KSU/APPENDIX 4/Syllabus.pdf', 'KSU/APPENDIX 10/Syllabus.pdf'] }]);
+    expect(r.body.libraryDuplicates).toHaveLength(1);
+    expect(r.body.replaced).toEqual([expect.objectContaining({ id: String(lost._id), size: 111, identical: false, current: expect.objectContaining({ size: 999 }) })]);
   });
 
   it('a request without a listing is refused (negative)', async () => {
