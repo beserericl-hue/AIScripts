@@ -13,6 +13,8 @@ import { getSpecCriteria } from '../data/levelStandards';
 import { INTRO_STANDARD_CODE, getIntroRubricRow } from '../data/introRubric';
 import { evaluateSection, extractFileText } from './cshseAiClient';
 import { isS3Configured } from './s3Service';
+import { selectCitedEvidence, citedAppendixNumbers, type CitedCandidate } from './citedEvidence';
+import { LINKED_PAGE_TAG } from './linkedPageEvidence';
 
 // CR-054 — the legacy n8n `triggerValidation` path (and its
 // ValidationRequest/ValidationResponse/WebhookCallResult shapes + the
@@ -253,8 +255,39 @@ export class ValidationService {
         evidenceTexts.push(finalText);
         used += finalText.length;
       }
-    } catch {
+
+      // Appendices the answer CITES ("See Appendix XV …"), wherever they are
+      // filed — a reader opens them, and so does the coverage reviewer.
+      // Kennesaw 13.e (2026-12-07): the coordinator added "See Appendix …" lines
+      // by hand; the AI evaluation only read files filed under 13.e, so the
+      // cited appendices were invisible to it. Read from the CURRENT text, so
+      // every edit is picked up on the next evaluation.
+      const plain = String(narrativeText || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ');
+      if (citedAppendixNumbers(plain).size && evidenceTexts.length < MAX_ITEMS && used < TOTAL_BUDGET) {
+        const already = new Set(ranked.filter(isRouted).map((e: any) => String(e._id)));
+        const lib: any[] = await SupportingEvidence.find({ submissionId, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false } })
+          .select('description metadata.description extractedText file.originalName url.title tags')
+          .lean();
+        const candidates: CitedCandidate[] = withoutCurriculumMatrixDocuments(lib)
+          .map((f: any) => ({
+            id: String(f._id),
+            name: String(f.file?.originalName || f.url?.title || f.description || ''),
+            text: String((f.metadata?.description || '').length >= (f.extractedText || '').length ? f.metadata?.description || '' : f.extractedText || ''),
+            isLinkedPage: (f.tags || []).includes(LINKED_PAGE_TAG),
+          }))
+          .filter((c) => c.text.trim());
+        const specPrompt = `${spec?.text || ''} ${criteria}`.slice(0, 4000);
+        const cited = selectCitedEvidence({ specPrompt, narrativeText: plain, candidates, excludeIds: already, max: 8 });
+        for (const c of cited) {
+          if (evidenceTexts.length >= MAX_ITEMS || used >= TOTAL_BUDGET) break;
+          const t = `${c.heading} (cited in this answer): ${c.snippet}`.slice(0, Math.min(MAX_LEN_ROUTED, TOTAL_BUDGET - used));
+          evidenceTexts.push(t);
+          used += t.length;
+        }
+      }
+    } catch (err: any) {
       /* context is best-effort */
+      console.warn(`[ValidationService] evidence context for ${submissionId} ${standardCode}.${specCode} incomplete: ${err?.message || err}`);
     }
 
     // The AI reader must actually VISIT the web links this spec cites (CR-049
