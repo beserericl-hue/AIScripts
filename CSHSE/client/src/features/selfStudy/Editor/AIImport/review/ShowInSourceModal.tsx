@@ -31,6 +31,7 @@ export function sourceTargetLabel(std: string, spec: string): string {
   return `${std}.${spec}`;
 }
 import { tableizeIfBareRows } from './tableizeHtml';
+import { hideImportReminders } from './sourceLocate';
 
 interface ShowInSourceModalProps {
   open: boolean;
@@ -179,6 +180,9 @@ export function ShowInSourceModal({
   // not looking at a known anchor.
   useEffect(() => {
     if (state.kind !== 'ready' || !contentRef.current) return;
+    // System "Import reminder — appendix reference" notes are not document
+    // text — hide them (display only) in both view and passage-pick modes.
+    hideImportReminders(contentRef.current);
     if (inSelectionMode) return;
     const root = contentRef.current;
 

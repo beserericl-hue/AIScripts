@@ -14,6 +14,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Check, Undo2, Columns, ChevronLeft, ChevronRight } from 'lucide-react';
 import { SourceComparePane } from './SourceComparePane';
+import { buildTextIndex, pickOccurrence } from './sourceLocate';
+import { FORMAT_BUTTONS, applyFormat, normalizeEditedHtml } from './editorFormat';
 
 interface CompareEditOverlayProps {
   open: boolean;
@@ -25,6 +27,8 @@ interface CompareEditOverlayProps {
   isEdited?: boolean;
   sourceImportId?: string | null;
   submissionId?: string | null;
+  /** The item's standard ("11") — the source match is scoped to it. */
+  standard?: string | null;
   onSave: (sectionId: string, plain: string, html: string) => void;
   onRevert?: (sectionId: string) => void;
   onClose: () => void;
@@ -51,6 +55,7 @@ export function CompareEditOverlay({
   isEdited,
   sourceImportId,
   submissionId,
+  standard,
   onSave,
   onRevert,
   onClose,
@@ -90,18 +95,15 @@ export function CompareEditOverlay({
     const norm = (s: string | null) =>
       (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 48);
 
-    // Index the other pane's blocks by text key (first occurrence wins). Rebuilt
-    // lazily — content is static while the user is scrolling, not editing.
-    const buildIndex = (container: HTMLElement) => {
-      const m = new Map<string, HTMLElement>();
-      container.querySelectorAll<HTMLElement>(BLOCK_SEL).forEach((el) => {
-        const k = norm(el.textContent);
-        if (k.length >= 10 && !m.has(k)) m.set(k, el);
-      });
-      return m;
-    };
-    let leftIndex: Map<string, HTMLElement> | null = null;
-    let rightIndex: Map<string, HTMLElement> | null = null;
+    // Index the other pane's blocks by text key, keeping EVERY occurrence: the
+    // same boilerplate ("Specifications for Standard N: [For each
+    // Specification: provide clear …") is in every standard, and "first
+    // occurrence wins" jumped the Standard 11 intro to Standard 8 (Kennesaw
+    // 2026-12-07). The lookup picks the occurrence inside / nearest the located
+    // span. Rebuilt lazily — content is static while scrolling.
+    const buildIndex = (container: HTMLElement) => buildTextIndex(container, BLOCK_SEL, norm);
+    let leftIndex: Map<string, HTMLElement[]> | null = null;
+    let rightIndex: Map<string, HTMLElement[]> | null = null;
 
     // Blocks of `container` nearest its viewport TOP EDGE (above or below),
     // closest first. Looking slightly above the fold lets us ride THROUGH a
@@ -122,10 +124,12 @@ export function CompareEditOverlay({
     const alignByContent = (
       from: HTMLElement,
       to: HTMLElement,
-      toIndex: Map<string, HTMLElement>
+      toIndex: Map<string, HTMLElement[]>
     ) => {
+      const spanStart = to.querySelector('[data-compare-match-start]');
+      const spanEnd = to.querySelector('[data-compare-match-end]');
       for (const b of topBlocks(from)) {
-        const srcEl = toIndex.get(norm(b.el.textContent));
+        const srcEl = pickOccurrence(toIndex.get(norm(b.el.textContent)) || [], spanStart, spanEnd);
         if (!srcEl) continue;
         const toTop = to.getBoundingClientRect().top;
         const dTo = srcEl.getBoundingClientRect().top - toTop; // current offset
@@ -215,7 +219,7 @@ export function CompareEditOverlay({
   if (!open || !sectionId) return null;
 
   const handleSave = () => {
-    const html = editorRef.current?.innerHTML ?? '';
+    const html = normalizeEditedHtml(editorRef.current?.innerHTML ?? '');
     const plain = (editorRef.current?.innerText ?? '').trim();
     onSave(sectionId, plain, html);
     onClose();
@@ -224,7 +228,7 @@ export function CompareEditOverlay({
     if (!onNavigate) return;
     const html = editorRef.current?.innerHTML ?? '';
     if (html !== seededHtmlRef.current) {
-      onSave(sectionId, (editorRef.current?.innerText ?? '').trim(), html);
+      onSave(sectionId, (editorRef.current?.innerText ?? '').trim(), normalizeEditedHtml(html));
     }
     onNavigate(dir);
   };
@@ -331,6 +335,35 @@ export function CompareEditOverlay({
               </span>
               <span className="text-[11px] text-gray-500">{wordCount} words · paste keeps formatting</span>
             </div>
+            {/* Formatting toolbar (Kennesaw 2026-12-07). onMouseDown is
+                prevented so clicking a button keeps the text selection in the
+                editor. */}
+            <div
+              role="toolbar"
+              aria-label="Text formatting"
+              data-testid="compare-format-toolbar"
+              className="flex flex-wrap items-center gap-1 border-b border-gray-200 bg-white px-4 py-1.5"
+            >
+              {FORMAT_BUTTONS.map((b) => (
+                <button
+                  key={b.cmd}
+                  type="button"
+                  data-testid={`compare-fmt-${b.cmd}`}
+                  title={b.title}
+                  aria-label={b.title}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    applyFormat(b.cmd, editorRef.current);
+                    setWordCount((editorRef.current?.innerText || '').trim().split(/\s+/).filter(Boolean).length);
+                  }}
+                  className={`inline-flex min-w-[28px] items-center justify-center rounded border border-gray-300 bg-white px-2 py-0.5 text-xs text-gray-800 hover:bg-gray-100 ${
+                    b.cmd === 'bold' ? 'font-bold' : b.cmd === 'italic' ? 'italic' : b.cmd === 'underline' ? 'underline' : ''
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
             <div ref={leftScrollRef} data-testid="compare-imported-pane" className="min-h-0 flex-1 overflow-auto p-4">
               <div
                 ref={editorRef}
@@ -343,6 +376,7 @@ export function CompareEditOverlay({
                 }
                 className="ai-html-snippet prose max-w-none min-h-full rounded border border-gray-300 bg-white p-4 text-[15px] leading-relaxed text-gray-900 focus:border-cshse-500 focus:outline-none focus:ring-1 focus:ring-cshse-500
                   [&_a]:text-cshse-700 [&_a]:underline
+                  [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6
                   [&_table]:border-collapse [&_table]:w-full [&_td]:border [&_td]:border-gray-300 [&_td]:px-2 [&_td]:py-1
                   [&_img]:max-w-full [&_img]:my-2"
               />
@@ -375,6 +409,7 @@ export function CompareEditOverlay({
               submissionId={submissionId}
               sectionId={sectionId}
               matchText={snippet}
+              standard={standard}
             />
           </div>
         </div>

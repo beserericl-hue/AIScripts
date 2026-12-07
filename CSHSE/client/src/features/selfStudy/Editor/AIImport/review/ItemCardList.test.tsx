@@ -378,4 +378,28 @@ describe('<ItemCardList />', () => {
     );
     expect(screen.getByText(/syllabus-chs-105\.docx/i)).toBeInTheDocument();
   });
+
+  // Kennesaw 2026-12-07 — "Move text" was unclear; the button must say what it does.
+  it('POSITIVE: "Move text" has a clear tooltip + accessible name; NEGATIVE: other card buttons keep their labels', () => {
+    const bucket = mkBucket({
+      narratives: [mkItem({ sectionId: 's1', heading: 'Card A' })],
+    });
+    render(
+      <ItemCardList
+        selectedKey="1.a"
+        bucket={bucket}
+        unplacedTags={[]}
+        placeholders={[]}
+        selectedSectionId={null}
+        onSelect={() => {}}
+        onBulkAction={() => {}}
+        onChangeKind={() => {}}
+      />
+    );
+    const move = screen.getByTestId('move-text-open-s1');
+    expect(move.getAttribute('title')).toMatch(/^Move this text to a different specification/);
+    expect(move).toHaveAccessibleName('Move this text to a different specification');
+    expect(move).toHaveTextContent('Move text…');
+    expect(screen.getByTitle('Discard this card (removes it from this spec)')).toBeInTheDocument();
+  });
 });

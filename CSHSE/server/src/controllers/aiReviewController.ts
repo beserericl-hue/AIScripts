@@ -44,6 +44,7 @@ import { AuditLogEntry } from '../models/AuditLogEntry';
 import { signFileAccessToken } from '../services/fileAccessToken';
 import { fixUploadFilename } from '../middleware/utf8Upload';
 import { getLevelStandards, normalizeLevel } from '../data/levelStandards';
+import { isImportReminderItem, stripImportReminderHtml } from '../services/importReminder';
 import {
   CURRICULUM_MATRIX_EXCLUDED_TAG,
   isCurriculumMatrixDocument,
@@ -780,6 +781,9 @@ async function materializeApprovedToEditor(
       }
     }
     for (const it of bucket.evidenceText || []) {
+      // "Import reminder — appendix reference" is a Review-only system note,
+      // never editor text (Kennesaw 2026-12-07).
+      if (isImportReminderItem(it)) continue;
       if (approved.has(it.sectionId)) {
         slot(std, spec).ev.push(it.htmlSnippet || `<p>${escapeHtml(it.snippet || '')}</p>`);
       }
@@ -799,7 +803,7 @@ async function materializeApprovedToEditor(
     const next = {
       // Numbered parts go under their own "4.a.2 …" heading, in official order.
       content: narr.length ? composeSpecNarrativeHtml(narr, std, spec) : existing?.content || '',
-      supportingEvidenceText: ev.length ? ev.join('\n\n') : existing?.supportingEvidenceText || '',
+      supportingEvidenceText: ev.length ? ev.join('\n\n') : stripImportReminderHtml(existing?.supportingEvidenceText || ''),
       lastModified: new Date(),
       isComplete: existing?.isComplete ?? false,
       linkedDocuments: existing?.linkedDocuments || [],
@@ -1650,6 +1654,7 @@ export async function applyReviewState(
     }
     for (const item of (b.evidenceText || [])) {
       if (!approvedSet.has(item.sectionId)) continue;
+      if (isImportReminderItem(item)) continue;
       payload.supportingEvidenceText[std] = payload.supportingEvidenceText[std] || {};
       payload.supportingEvidenceText[std][spec] = {
         text: item.snippet || '',
