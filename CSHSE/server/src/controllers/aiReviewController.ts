@@ -30,7 +30,7 @@ import { SupportingEvidence } from '../models/SupportingEvidence';
 import { SelfStudyImport } from '../models/SelfStudyImport';
 import { Assignment } from '../models/Assignment';
 import { buildEmptyReviewState, pruneAnsweredPlaceholders } from '../services/aiReviewMerge';
-import { ValidationService } from '../services/validationService';
+import { ValidationService, STORED_TEXT_CAP } from '../services/validationService';
 import { applyAIImportCore } from './aiImportController';
 import { downloadFileAsBuffer, generateS3Key, uploadFile, isS3Configured } from '../services/s3Service';
 import { v4 as uuidv4 } from 'uuid';
@@ -2040,7 +2040,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
             s3Key, s3Bucket: bucket, storageType: 's3', uploadedAt: new Date(), uploadedBy: userId || submission.submitterId,
           },
           description: title,
-          ...(text ? { extractedText: text.slice(0, 6000) } : {}),
+          ...(text ? { extractedText: text.slice(0, STORED_TEXT_CAP) } : {}),
           ...(relPath !== f.originalname ? { metadata: { sourcePath: relPath } } : {}),
           versionNumber: 1, isCurrentVersion: true, isDeleted: false, linkedNarratives: [],
           tags: ['ai-import', 'bulk-import', CURRICULUM_MATRIX_EXCLUDED_TAG],
@@ -2107,7 +2107,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
         description: title,
         // hidden extracted text — the AI evaluator reads metadata.description.
         // sourcePath = where it sat in the coordinator's delivered folder tree.
-        metadata: { description: text.slice(0, 20000), ...(relPath !== f.originalname ? { sourcePath: relPath } : {}) },
+        metadata: { description: text.slice(0, STORED_TEXT_CAP), ...(relPath !== f.originalname ? { sourcePath: relPath } : {}) },
         versionNumber: 1,
         isCurrentVersion: true,
         isDeleted: false,
@@ -2139,7 +2139,7 @@ export async function bulkAddEvidence(req: AuthenticatedRequest, res: Response):
         pageCountEstimate: 0,
         imageCount: 0,
         summary: text ? text.slice(0, 400) : title,
-        extractedText: text.slice(0, 20000),
+        extractedText: text.slice(0, STORED_TEXT_CAP),
         // Pre-fill the routing dropdowns with the best suggestion (accept-as-is
         // or override) ONLY when the matcher was confident. A weak/ambiguous
         // match leaves the file UNASSIGNED (it's already in the library) with
@@ -3018,7 +3018,7 @@ export async function aiPlaceUnassignedEvidence(req: AuthenticatedRequest, res: 
       const r = await extractFileTextWithRetry({ s3Key: ev.file.s3Key, s3Bucket: ev.file.s3Bucket || bucketName, mimeType: ev.file?.mimeType, filename: name });
       text = r.text || '';
       if (text) {
-        ev.metadata = { ...(ev.metadata?.toObject ? ev.metadata.toObject() : ev.metadata || {}), description: text.slice(0, 20000) };
+        ev.metadata = { ...(ev.metadata?.toObject ? ev.metadata.toObject() : ev.metadata || {}), description: text.slice(0, STORED_TEXT_CAP) };
         ev.markModified('metadata');
       }
     }
@@ -3186,7 +3186,7 @@ export async function fillMissingEvidenceText(req: AuthenticatedRequest, res: Re
     const text = (r.text || '').trim();
     const meta = ev.metadata?.toObject ? ev.metadata.toObject() : { ...(ev.metadata || {}) };
     meta.textAttemptedAt = new Date();
-    if (text) { meta.description = text.slice(0, 20000); filled += 1; filledNames.push(name); }
+    if (text) { meta.description = text.slice(0, STORED_TEXT_CAP); filled += 1; filledNames.push(name); }
     ev.metadata = meta;
     ev.markModified('metadata');
     await ev.save();
@@ -3195,7 +3195,7 @@ export async function fillMissingEvidenceText(req: AuthenticatedRequest, res: Re
       // Keep the review rail's hidden copy in sync for the AI evaluator.
       const state = (submission as any).aiReviewState;
       const d = (state?.evidenceDocs || []).find((x: any) => String(x.fileId || '') === String(ev._id));
-      if (d) { d.extractedText = text.slice(0, 20000); d.summary = d.summary && String(d.summary).trim() && d.summary !== d.title ? d.summary : text.slice(0, 400); (submission as any).__textDirty = true; }
+      if (d) { d.extractedText = text.slice(0, STORED_TEXT_CAP); d.summary = d.summary && String(d.summary).trim() && d.summary !== d.title ? d.summary : text.slice(0, 400); (submission as any).__textDirty = true; }
     }
   }
   if ((submission as any).__textDirty) {

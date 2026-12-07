@@ -23,6 +23,14 @@ import { isS3Configured } from './s3Service';
 /** Rationale written when cshse-ai could not be reached / timed out. */
 export const AI_UNAVAILABLE_RE = /^AI evaluation unavailable/;
 
+/** How much of a file's text is stored for evaluation (was 6,000 / 20,000). */
+export const STORED_TEXT_CAP = 200_000;
+/** True when stored text sits exactly at an old storage cap (it was probably cut). */
+export function isStoredTextCapped(t: string): boolean {
+  const n = (t || '').length;
+  return n === 6000 || n === 20000;
+}
+
 export class ValidationService {
   /**
    * CR-049 Phase 4a — re-evaluate every spec that has narrative content and
@@ -180,9 +188,14 @@ export class ValidationService {
       // A curriculum-matrix document is never evidence for an evaluation.
       const isRouted = (e: any) => e?.standardCode === standardCode && e?.specCode === specCode;
       const ranked = withoutCurriculumMatrixDocuments(ev).slice().sort((a, b) => (isRouted(a) ? 0 : 1) - (isRouted(b) ? 0 : 1));
-      const MAX_ITEMS = 12;     // hard cap on number of evidence snippets
-      const MAX_LEN = 1200;     // per-item char cap
-      const TOTAL_BUDGET = 12_000; // hard cap on total evidence chars in the prompt
+      // Files filed under THIS spec are read in full — an appendix of minutes
+      // runs to 20k chars, and at the old 1,200-char clip the evaluator only saw
+      // the first meeting and marked "minutes for 2025/2026 missing" (Kennesaw
+      // 3.b, 2026-12-07). Un-routed library files stay short context.
+      const MAX_ITEMS = 25;          // hard cap on number of evidence snippets
+      const MAX_LEN_ROUTED = 60_000; // per-item cap for files filed under this spec
+      const MAX_LEN = 1500;          // per-item cap for un-routed library files
+      const TOTAL_BUDGET = 200_000;  // hard cap on total evidence chars in the prompt
 
       // Read a file's actual TEXT for the evaluator: prefer the body set at
       // approve-time (metadata.description), then the cached full-text extraction
@@ -194,13 +207,18 @@ export class ValidationService {
       const s3BucketName = process.env.AWS_S3_BUCKET_NAME || '';
       const evidenceBody = async (e: any): Promise<string | null> => {
         const meta = (e?.metadata?.description || '').trim();
-        if (meta) return meta;
-        if (typeof e?.extractedText === 'string' && e.extractedText.trim()) return e.extractedText.trim();
+        const cached = typeof e?.extractedText === 'string' ? e.extractedText.trim() : '';
+        const best = meta.length >= cached.length ? meta : cached;
+        // Text stored at an old storage cap (6,000 / 20,000 chars) may be cut:
+        // re-read a file filed under this spec in full.
+        const maybeCut = isStoredTextCapped(e?.metadata?.description || '') || isStoredTextCapped(e?.extractedText || '');
+        if (best && !(maybeCut && isRouted(e))) return best;
         const s3Key = e?.file?.s3Key;
         if (s3Key && isS3Configured()) {
           try {
             const ex = await extractFileText({ s3Key, s3Bucket: s3BucketName, mimeType: e?.file?.mimeType, filename: e?.file?.originalName });
-            const t = (ex?.text || '').trim().slice(0, 6000);
+            const t = (ex?.text || '').trim().slice(0, STORED_TEXT_CAP);
+            if (best && t.length <= best.length) return best;
             if (t && isCurriculumMatrixText(t)) {
               await SupportingEvidence.updateOne({ _id: e._id }, { $set: { extractedText: t }, ...curriculumMatrixExclusionUpdate() }).catch(() => undefined);
               return null; // identified as a curriculum matrix by its text — skip it
@@ -228,7 +246,8 @@ export class ValidationService {
         const text = body || title;
         if (!text) continue;
         const labeled = title && body && !body.startsWith(title) ? `${title}: ${body}` : text;
-        const clipped = labeled.length > MAX_LEN ? `${labeled.slice(0, MAX_LEN)}…` : labeled;
+        const cap = isRouted(e) ? MAX_LEN_ROUTED : MAX_LEN;
+        const clipped = labeled.length > cap ? `${labeled.slice(0, cap)}…` : labeled;
         const remaining = TOTAL_BUDGET - used;
         const finalText = clipped.length > remaining ? `${clipped.slice(0, remaining)}…` : clipped;
         evidenceTexts.push(finalText);
@@ -309,7 +328,12 @@ export class ValidationService {
         criteriaCoverage = row.criteriaCoverage || [];
       }
     } catch (err: any) {
-      // Fail-soft — keep submit usable when cshse-ai is unreachable.
+      // Fail-soft — keep submit usable when cshse-ai is unreachable. Log WHY, so
+      // an outage is diagnosable (a 401 "signature expired" flood was invisible
+      // on 2026-12-07 because this path logged nothing).
+      console.warn(
+        `[ValidationService] AI evaluation failed for ${submissionId} ${standardCode}.${specCode}: ${err?.message || err}`
+      );
       verdict = 'fail';
       rationale = `AI evaluation unavailable (${err?.message || 'error'})`;
       aiUnavailable = true;

@@ -335,3 +335,24 @@ def test_evaluate_section_hints_fn_failure_is_swallowed():
     )
     # eval still completes despite the hint retrieval failing
     assert out["perSpec"][0]["verdict"] == "pass"
+
+
+def _prompt_with(evidence):
+    from app.section_eval.evaluate import _build_prompt
+    return _build_prompt(standard_code="3", spec_code="b", criteria="Minutes of the last two years",
+                         narrative="See Appendix III 2", evidence_texts=evidence, files=[], link_results=[])
+
+
+def test_long_appendix_reaches_the_model_in_full():
+    # POSITIVE (Kennesaw 3.b 2026-12-07): the 2025/2026 minutes sit ~10-14k chars
+    # into a 20k-char appendix; the evaluator must see them.
+    minutes = "December 2, 2024 meeting. " + ("x" * 10_000) + " March 25, 2026 meeting minutes. " + ("y" * 9_000) + " END-OF-MINUTES"
+    p = _prompt_with([minutes])
+    assert "March 25, 2026 meeting minutes" in p and "END-OF-MINUTES" in p
+
+
+def test_evidence_block_stays_bounded():
+    # NEGATIVE: an oversized library still can't crowd out the JSON instructions.
+    p = _prompt_with(["z" * 60_000 for _ in range(10)])
+    assert p.count("z" * 1000) > 0 and len(p) < 600_000
+    assert "more evidence items omitted" in p

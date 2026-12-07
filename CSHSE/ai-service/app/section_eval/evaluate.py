@@ -63,14 +63,18 @@ def _build_prompt(
     # JSON-format instructions (built at the END of this prompt) past
     # _MAX_INPUT_CHARS, which would truncate them and make the model emit
     # non-JSON ("could not parse model response"). 2026-06-08.
-    _EV_ITEM_CAP = 800
-    _EV_BLOCK_BUDGET = 9000
+    # Files filed under this spec arrive in full (an appendix's minutes run to
+    # 20k chars — at 800 the 2025/2026 meetings were never seen and the spec was
+    # marked "minutes missing", Kennesaw 3.b 2026-12-07). The prompt ceiling
+    # (_MAX_INPUT_CHARS) keeps the JSON instructions at the end intact.
+    _EV_ITEM_CAP = 60_000
+    _EV_BLOCK_BUDGET = 200_000
     _ev_lines: list[str] = []
     _ev_used = 0
     for _t in evidence_texts:
         if not _t:
             continue
-        if _ev_used >= _EV_BLOCK_BUDGET or len(_ev_lines) >= 15:
+        if _ev_used >= _EV_BLOCK_BUDGET or len(_ev_lines) >= 30:
             _ev_lines.append(f"- (+{len([x for x in evidence_texts if x]) - len(_ev_lines)} more evidence items omitted)")
             break
         _line = f"- {_t[:_EV_ITEM_CAP]}"

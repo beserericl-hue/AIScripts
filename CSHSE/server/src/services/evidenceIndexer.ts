@@ -1,6 +1,7 @@
 import { SupportingEvidence } from '../models/SupportingEvidence';
 import { extractEvidence, extractFileText } from './cshseAiClient';
 import { isS3Configured } from './s3Service';
+import { STORED_TEXT_CAP } from './validationService';
 import {
   isCurriculumMatrixDocument,
   isCurriculumMatrixText,
@@ -71,7 +72,7 @@ async function indexEvidenceFileNow(institutionId: string, submissionId: string,
       try {
         const ex = await extractFileText({ s3Key, s3Bucket: process.env.AWS_S3_BUCKET_NAME || '', mimeType: mime, filename: name });
         text = ex?.text || '';
-        if (text) await SupportingEvidence.updateOne({ _id: ev._id }, { $set: { extractedText: text.slice(0, 6000) } }).catch(() => undefined);
+        if (text) await SupportingEvidence.updateOne({ _id: ev._id }, { $set: { extractedText: text.slice(0, STORED_TEXT_CAP) } }).catch(() => undefined);
       } catch { /* best-effort */ }
     }
     if (!text.trim()) return 0;
