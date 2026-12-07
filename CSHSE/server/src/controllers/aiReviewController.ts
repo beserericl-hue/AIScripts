@@ -38,7 +38,7 @@ import { extractFileText, reviewCoverage, xrefPlacement } from '../services/cshs
 import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStandardFromPath, appendixFromName, appendixRoute, appendixCitationRoute, appendixCitations } from '../services/evidenceStandardSuggester';
 import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPagesResult, LINKED_PAGE_TAG } from '../services/linkedPageEvidence';
 import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
-import { indexEvidenceFile, indexAllForSubmission } from '../services/evidenceIndexer';
+import { indexEvidenceFile, indexEvidenceFiles, indexAllForSubmission } from '../services/evidenceIndexer';
 import { logReviewDecisions, actorFromRequest, describeReviewItems } from '../services/reviewDecisionLog';
 import { AuditLogEntry } from '../models/AuditLogEntry';
 import { signFileAccessToken } from '../services/fileAccessToken';
@@ -956,6 +956,12 @@ async function materializeApprovedToEditor(
   let _evUpdated = 0;
   let _evErrors = 0;
   let _evFirstError = '';
+  // Files this pass actually added (or re-pointed at a new S3 object) — the
+  // ONLY ones that need indexing. Every approve re-materializes ALL approved
+  // files, so re-indexing the whole submission per click flooded cshse-ai
+  // (Kennesaw 2026-12-07: ~300 files per click, requests aged past the 300s
+  // HMAC window → 401 → every AI review failed and the queue stopped moving).
+  const _toIndex: any[] = [];
   for (const fi of fileItems) {
     try {
       const tag = `rev:${fi.sectionId}`;
@@ -988,6 +994,7 @@ async function materializeApprovedToEditor(
           uploadedBy: userId || submission.submitterId,
         };
         if (existingPdf) {
+          const s3Changed = String(existingPdf.file?.s3Key || '') !== String(fi.s3Key);
           existingPdf.standardCode = fi.std || undefined;
           existingPdf.specCode = fi.spec || undefined;
           existingPdf.description = fi.title;
@@ -996,9 +1003,10 @@ async function materializeApprovedToEditor(
           existingPdf.file = { ...(existingPdf.file || {}), ...fileData } as any;
           existingPdf.markModified('file');
           await existingPdf.save();
+          if (s3Changed) _toIndex.push(existingPdf.toObject());
           _evUpdated += 1;
         } else {
-          await SupportingEvidence.create({
+          const createdEv: any = await SupportingEvidence.create({
             institutionId: submission.institutionId,
             submissionId: submission._id,
             uploadedBy: userId || submission.submitterId,
@@ -1013,6 +1021,7 @@ async function materializeApprovedToEditor(
             linkedNarratives: [],
             tags: ['ai-import', 'native-file', `kind:${fi.kind}`, tag],
           });
+          _toIndex.push(createdEv.toObject());
           _evCreated += 1;
         }
         if (fi.std && fi.spec) affected.push({ std: fi.std, spec: fi.spec });
@@ -1087,8 +1096,8 @@ async function materializeApprovedToEditor(
   };
   // Index newly-materialized supporting files into the institution vector store
   // (fire-and-forget) so the coverage + validation evaluators can retrieve them.
-  if (fileItems.length > 0 && (submission as any).institutionId) {
-    void indexAllForSubmission(String((submission as any).institutionId), String(submission._id)).catch(() => undefined);
+  if (_toIndex.length > 0 && (submission as any).institutionId) {
+    void indexEvidenceFiles(String((submission as any).institutionId), String(submission._id), _toIndex).catch(() => undefined);
   }
   return affected;
 }

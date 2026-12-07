@@ -15,7 +15,41 @@ import {
  * upserted (0 on skip/failure). PDFs are extracted full-text ai-service-side;
  * other types use the cached/extracted text.
  */
+/**
+ * Process-wide cap on concurrent indexing calls to cshse-ai. Indexing is
+ * background work and must never crowd out AI reviews: unbounded bursts queued
+ * requests on cshse-ai past the 300s HMAC signature window (→ 401 on every
+ * call, AI reviews included). Signing happens when the call is sent, so waiting
+ * here is safe.
+ */
+export const MAX_CONCURRENT_INDEX = 3;
+let _indexActive = 0;
+const _indexWaiters: Array<() => void> = [];
+async function withIndexSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (_indexActive >= MAX_CONCURRENT_INDEX) await new Promise<void>((r) => _indexWaiters.push(r));
+  _indexActive += 1;
+  try { return await fn(); } finally {
+    _indexActive -= 1;
+    const next = _indexWaiters.shift();
+    if (next) next();
+  }
+}
+/** Test hook: indexing calls currently running / waiting. */
+export function indexingLoad(): { active: number; waiting: number } {
+  return { active: _indexActive, waiting: _indexWaiters.length };
+}
+
 export async function indexEvidenceFile(institutionId: string, submissionId: string, ev: any): Promise<number> {
+  return withIndexSlot(() => indexEvidenceFileNow(institutionId, submissionId, ev));
+}
+
+/** Index just these files (e.g. the ones an approval added). */
+export async function indexEvidenceFiles(institutionId: string, submissionId: string, files: any[]): Promise<number> {
+  const res = await Promise.all(files.map((f) => indexEvidenceFile(institutionId, submissionId, f)));
+  return res.reduce((a, b) => a + (b || 0), 0);
+}
+
+async function indexEvidenceFileNow(institutionId: string, submissionId: string, ev: any): Promise<number> {
   const s3Key = ev?.file?.s3Key;
   const mime = ev?.file?.mimeType || '';
   const name = ev?.file?.originalName || ev?.title || 'file';
@@ -55,7 +89,19 @@ export async function indexEvidenceFile(institutionId: string, submissionId: str
 }
 
 /** Index ALL of a submission's non-deleted files (backfill), bounded concurrency. */
-export async function indexAllForSubmission(institutionId: string, submissionId: string): Promise<{ files: number; chunks: number }> {
+// One full pass per submission at a time: a second request while one runs
+// joins it instead of starting another ~300-file pass.
+const _fullPassInFlight = new Map<string, Promise<{ files: number; chunks: number }>>();
+export function indexAllForSubmission(institutionId: string, submissionId: string): Promise<{ files: number; chunks: number }> {
+  const key = String(submissionId);
+  const running = _fullPassInFlight.get(key);
+  if (running) return running;
+  const p = indexAllForSubmissionNow(institutionId, submissionId).finally(() => _fullPassInFlight.delete(key));
+  _fullPassInFlight.set(key, p);
+  return p;
+}
+
+async function indexAllForSubmissionNow(institutionId: string, submissionId: string): Promise<{ files: number; chunks: number }> {
   const files: any[] = await SupportingEvidence.find({
     submissionId, isDeleted: { $ne: true }, 'file.s3Key': { $exists: true, $ne: null },
     ...notCurriculumMatrixFilter(),
