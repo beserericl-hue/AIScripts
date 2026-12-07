@@ -1157,11 +1157,29 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   className="text-xs border border-gray-300 rounded px-1.5 py-1 max-w-[22rem]"
                 >
                   <option value="">Appendix file…</option>
-                  {appendixFiles.filter((a) => a._id !== item._id).map((a) => (
-                    <option key={a._id} value={a._id}>
-                      {prettyFileName(a)}{a.standardCode ? ` (${specLabel(a.standardCode, a.specCode)})` : ''}
-                    </option>
-                  ))}
+                  {/* Grouped by appendix, each option prefixed with it: a file that
+                      is an appendix file only because of its folder ("2026
+                      TRANSFER DATA.xlsx" in "APPENDIX XVI …/") still says which. */}
+                  {(() => {
+                    const groups = new Map<string, { n: number; files: Evidence[] }>();
+                    for (const a of appendixFiles) {
+                      if (a._id === item._id) continue;
+                      const ap = insightById.get(a._id)?.appendix;
+                      if (!ap) continue;
+                      const g = groups.get(ap.label) || { n: ap.appendix, files: [] };
+                      g.files.push(a);
+                      groups.set(ap.label, g);
+                    }
+                    return [...groups.entries()].sort((x, y) => x[1].n - y[1].n).map(([label, g]) => (
+                      <optgroup key={label} label={`Appendix ${label}`} data-testid={`parent-group-${label}`}>
+                        {g.files.map((a) => (
+                          <option key={a._id} value={a._id}>
+                            {/^\s*(appendix|appx)\b/i.test(prettyFileName(a)) ? '' : `Appendix ${label} · `}{prettyFileName(a)}{a.standardCode ? ` (${specLabel(a.standardCode, a.specCode)})` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ));
+                  })()}
                 </select>
                 <button
                   onClick={() => parentMutation.mutate({ evidenceId: item._id, parentId: parentChoice })}

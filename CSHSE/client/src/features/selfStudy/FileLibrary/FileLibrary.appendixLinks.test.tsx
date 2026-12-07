@@ -69,6 +69,25 @@ describe('link a file to an appendix file', () => {
     await waitFor(() => expect(api.put).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/ls/appendix-parent', { parentId: 'ax' }));
   });
 
+  it('POSITIVE: a file that is an appendix file only by its FOLDER is grouped and labelled with its appendix', async () => {
+    const byFolder = doc('tf', '2026 TRANSFER DATA.xlsx', { standardCode: '16', specCode: 'c', metadata: { sourcePath: 'APPENDIX II Data/2026 TRANSFER DATA.xlsx' } });
+    mount([appx, byFolder, loose], [
+      { id: 'ax', appendix: { appendix: 16, label: 'XVI', source: 'name' }, linkedFiles: [], appendixParent: null },
+      { id: 'tf', appendix: { appendix: 2, label: 'II', source: 'folder' }, linkedFiles: [], appendixParent: null },
+      { id: 'ls', appendix: null, linkedFiles: [], appendixParent: null },
+    ]);
+    const group = await screen.findByTestId('file-library-unassigned');
+    fireEvent.click(within(group).getByText('Unassigned'));
+    fireEvent.click(await screen.findByTestId('link-parent-ls'));
+    const sel = screen.getByTestId('parent-select-ls') as HTMLSelectElement;
+    const texts = Array.from(sel.options).slice(1).map((o) => o.textContent || '');
+    // Ordered by appendix number; every option names its appendix exactly once.
+    expect(texts[0]).toMatch(/^Appendix II · 2026 TRANSFER DATA\.xlsx/);
+    expect(texts[1]).toMatch(/^APPENDIX XVI HS 3110 Course/);
+    expect(texts.every((t) => /^appendix\s+[ivxlc]+/i.test(t))).toBe(true);
+    expect(Array.from(sel.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(['Appendix II', 'Appendix XVI']);
+  });
+
   it('NEGATIVE: with no appendix file in the library there is no link button; a reader sees the list but cannot link or unlink', async () => {
     mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }]);
     const group = await screen.findByTestId('file-library-unassigned');
