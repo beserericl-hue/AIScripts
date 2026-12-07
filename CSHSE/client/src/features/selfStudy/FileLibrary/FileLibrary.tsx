@@ -2,6 +2,8 @@ import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../services/api';
 import { FilePreviewModal } from './FilePreviewModal';
+import { FolderCheck } from './FolderCheck';
+import { sortByLibraryOrder, appendixOfName } from './libraryOrder';
 import {
   ChevronDown,
   ChevronRight,
@@ -21,6 +23,8 @@ import {
   History,
   Eye,
   Sparkles,
+  Copy,
+  BookMarked,
 } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
@@ -49,6 +53,7 @@ interface Evidence {
     mimeType: string;
     size: number;
     storageType?: 'base64' | 's3';
+    s3Key?: string;
   };
   metadata?: {
     description?: string;
@@ -61,6 +66,10 @@ interface Evidence {
       confidence?: number;
       reason?: string;
     };
+    /** Filed under an appendix: linked to every spec that cites it. */
+    appendixRoute?: { appendix?: string; citedIn?: string[]; course?: string; source?: string; folder?: string };
+    /** Extra specs chosen in "Assign to Standard" (the first is standardCode/specCode). */
+    linkedSpecs?: Array<{ standardCode: string; specCode?: string }>;
   };
   description?: string;
   tags?: string[];
@@ -131,6 +140,29 @@ function prettyFileName(item: Evidence): string {
   return `${kind}${where}${ext}`;
 }
 
+/** An appendix the self-study's answers cite (server: appendixCatalog). */
+export interface AppendixEntry { appendix: number; label: string; title: string; course?: string; citedIn: string[] }
+interface LibRef { id: string; name: string; standardCode?: string; specCode?: string; appendix?: string | null; citedIn?: string[] }
+/** Per-file insight from GET /evidence-library/insights. */
+export interface FileInsight {
+  id: string;
+  appendix?: { appendix: number; label: string; source: string; folder?: string; title?: string; citedIn?: string[] } | null;
+  appendixSuggestion?: { appendix: number; label: string; title: string; citedIn: string[]; source: string; folder?: string } | null;
+  duplicateOf?: LibRef | null;
+}
+
+const specLabel = (std?: string | null, spec?: string | null) =>
+  !std ? '' : std === 'introduction' ? 'Introduction' : spec ? `${std}.${spec}` : `Standard ${std}`;
+
+/** Fields the library order reads (appendix → standard/spec → name). */
+export const evidenceOrderFields = (e: Evidence) => ({
+  name: e.file?.originalName || e.url?.title || '',
+  sourcePath: e.metadata?.sourcePath,
+  appendix: e.metadata?.appendixRoute?.appendix,
+  std: e.standardCode,
+  spec: e.specCode,
+});
+
 interface FileLibraryProps {
   submissionId: string;
   readOnly?: boolean;
@@ -182,6 +214,12 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // AI classify: the last suggestion returned for the file being assigned, shown
   // as a hint below the dropdowns (label + confidence). Cleared when the panel closes.
   const [assignHint, setAssignHint] = useState<{ label: string; confidence?: number } | null>(null);
+  // "Assign to Standard" may file one file under SEVERAL standards/specs.
+  const [assignList, setAssignList] = useState<Array<{ standardCode: string; specCode?: string }>>([]);
+  // "Assign to Appendix" — the file whose appendix picker is open + the choice.
+  const [appendixFor, setAppendixFor] = useState<string | null>(null);
+  const [appendixChoice, setAppendixChoice] = useState('');
+  const [appendixStatus, setAppendixStatus] = useState('');
 
   // Fetch standards definitions — LEVEL-AWARE (the submission's degree level) so
   // the Standard/Spec choices match this program, not the flat default.
@@ -205,6 +243,26 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   });
 
   const allEvidence: Evidence[] = evidenceData?.evidence || [];
+
+  // Appendices the self-study cites + per-file appendix / duplicate insights.
+  // Best-effort: the library works without them.
+  const { data: insightsData } = useQuery({
+    queryKey: ['evidence', submissionId, 'insights'],
+    queryFn: async () => {
+      try {
+        const response = await api.get(`${API_BASE}/submissions/${submissionId}/evidence-library/insights`);
+        return response.data as { appendices?: AppendixEntry[]; files?: FileInsight[] };
+      } catch {
+        return null;
+      }
+    },
+  });
+  const appendices: AppendixEntry[] = Array.isArray(insightsData?.appendices) ? insightsData!.appendices! : [];
+  const insightById = useMemo(() => {
+    const m = new Map<string, FileInsight>();
+    for (const f of Array.isArray(insightsData?.files) ? insightsData!.files! : []) if (f && f.id) m.set(String(f.id), f);
+    return m;
+  }, [insightsData]);
 
   // CR-074 — the files that block submit: uploaded but never assigned to a
   // Standard (mirrors the server gate + the Review banner count). Exclude the
@@ -254,8 +312,45 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
       if (!grouped[std][spec]) grouped[std][spec] = [];
       grouped[std][spec].push(item);
     }
+    // Appendix order (I, II … XXIII), then standard/spec, then name.
+    for (const specs of Object.values(grouped)) {
+      for (const k of Object.keys(specs)) specs[k] = sortByLibraryOrder(specs[k], evidenceOrderFields);
+    }
     return grouped;
   }, [allEvidence, unassignedItems, assignmentFilter]);
+
+  // Files filed elsewhere but LINKED to a spec: chosen as an extra spec in
+  // "Assign to Standard", or filed under an appendix the spec's answer cites.
+  const linkedBySpec = useMemo(() => {
+    const out: Record<string, { extra: Evidence[]; byAppendix: Record<string, Evidence[]> }> = {};
+    if (assignmentFilter === 'unassigned') return out;
+    const slot = (k: string) => (out[k] ||= { extra: [], byAppendix: {} });
+    for (const item of allEvidence) {
+      if (!item.standardCode || isExcludedFromSelfStudy(item)) continue;
+      const own = `${item.standardCode}.${item.specCode || 'general'}`;
+      const seen = new Set<string>([own]);
+      for (const ls of item.metadata?.linkedSpecs || []) {
+        const k = `${ls.standardCode}.${ls.specCode || 'general'}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        slot(k).extra.push(item);
+      }
+      const ap = item.metadata?.appendixRoute;
+      if (ap?.appendix) {
+        for (const c of ap.citedIn || []) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          const s = slot(c);
+          (s.byAppendix[ap.appendix] ||= []).push(item);
+        }
+      }
+    }
+    for (const v of Object.values(out)) {
+      v.extra = sortByLibraryOrder(v.extra, evidenceOrderFields);
+      for (const k of Object.keys(v.byAppendix)) v.byAppendix[k] = sortByLibraryOrder(v.byAppendix[k], evidenceOrderFields);
+    }
+    return out;
+  }, [allEvidence, assignmentFilter]);
 
   // Deep-link: when a reader opens the library targeting a spec, expand that
   // standard and scroll/flash its files. Runs once the evidence has loaded.
@@ -378,20 +473,49 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // Standard/Spec without going through the Review panel. This is what lets a
   // coordinator route files that never surfaced in Review (bulk/direct uploads
   // the matcher couldn't place) so they become part of the standard.
+  // Several Standards/specs at once: the first becomes the file's Standard,
+  // the rest are linked (PUT /evidence-library/:id/specs).
   const classifyMutation = useMutation({
-    mutationFn: async (v: { evidenceId: string; standardCode: string; specCode?: string }) => {
-      await api.patch(
-        `${API_BASE}/submissions/${submissionId}/evidence/${v.evidenceId}`,
-        { standardCode: v.standardCode, specCode: v.specCode || undefined }
+    mutationFn: async (v: { evidenceId: string; specs: Array<{ standardCode: string; specCode?: string }> }) => {
+      await api.put(
+        `${API_BASE}/submissions/${submissionId}/evidence-library/${v.evidenceId}/specs`,
+        { specs: v.specs.map((s) => ({ standardCode: s.standardCode, specCode: s.standardCode === 'introduction' ? undefined : s.specCode || undefined })) }
       );
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
-      setAssignFor(null); setAssignStd(''); setAssignSpec(''); setAssignHint(null);
+      setAssignFor(null); setAssignStd(''); setAssignSpec(''); setAssignHint(null); setAssignList([]);
     },
     onError: (error: any) => {
       setUploadError(error.response?.data?.error || 'Failed to assign standard');
     },
+  });
+
+  // File under an appendix: linked to every spec whose answer cites it.
+  const assignAppendixMutation = useMutation({
+    mutationFn: async (v: { evidenceId: string; appendix: number | string }) => {
+      const res = await api.post(`${API_BASE}/submissions/${submissionId}/evidence-library/${v.evidenceId}/assign-appendix`, { appendix: v.appendix });
+      return res.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setAppendixFor(null); setAppendixChoice('');
+    },
+    onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to file it under the appendix'),
+  });
+
+  // "File by appendix folder" — every unassigned file whose name or delivered
+  // folder names an appendix the self-study cites.
+  const routeByFolderMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post(`${API_BASE}/submissions/${submissionId}/evidence/route-appendix-files`, {});
+      return res.data as { routed: number };
+    },
+    onSuccess: (d) => {
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setAppendixStatus(`Filed ${d?.routed ?? 0} file${d?.routed === 1 ? '' : 's'} under their appendix — linked to every answer that cites it.`);
+    },
+    onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to file by appendix folder'),
   });
 
   // CR-074 — bulk-assign every currently-unassigned file to one target
@@ -621,18 +745,24 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     );
   };
 
-  const renderEvidenceItem = (item: Evidence) => {
+  const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string } = {}) => {
     const title =
       item.evidenceType === 'url'
         ? item.url?.title || 'Untitled Link'
         : (item.file ? prettyFileName(item) : 'Untitled File');
     const desc = getDescription(item);
     const excluded = isExcludedFromSelfStudy(item);
+    const linkedHere = !!opts.linkedHere;
+    const insight = insightById.get(item._id);
+    const route = item.metadata?.appendixRoute;
+    const extraSpecs = item.metadata?.linkedSpecs || [];
+    const dup = insight?.duplicateOf;
+    const apSuggest = !item.standardCode && !excluded ? insight?.appendixSuggestion : null;
 
     return (
       <div
-        key={item._id}
-        data-testid={`file-row-${item._id}`}
+        key={linkedHere ? `${item._id}@${opts.linkKey || ''}` : item._id}
+        data-testid={linkedHere ? `file-link-row-${item._id}` : `file-row-${item._id}`}
         className="flex items-center justify-between py-2 px-3 hover:bg-gray-50 rounded group"
       >
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -696,7 +826,62 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             {desc && (
               <p className="text-xs text-gray-500 truncate mt-0.5">{desc}</p>
             )}
-            {!excluded && !item.standardCode && item.metadata?.aiPlacement && (() => {
+            {linkedHere && (
+              <p className="mt-0.5 text-[11px] text-sky-800" data-testid={`linked-here-${item._id}`}>
+                Filed under {specLabel(item.standardCode, item.specCode)} — linked here too
+              </p>
+            )}
+            {!linkedHere && item.standardCode && route?.appendix && (
+              <p className="mt-0.5 text-[11px] text-indigo-800" data-testid={`appendix-chip-${item._id}`}>
+                <BookMarked className="w-3 h-3 inline-block mr-1 -mt-0.5" />
+                Appendix {route.appendix}{route.course ? ` (${route.course})` : ''}
+                {route.citedIn && route.citedIn.length > 0 && <> → linked to {route.citedIn.join(', ')}</>}
+              </p>
+            )}
+            {!linkedHere && item.standardCode && extraSpecs.length > 0 && (
+              <p className="mt-0.5 text-[11px] text-sky-800" data-testid={`also-filed-${item._id}`}>
+                Also filed under {extraSpecs.map((x) => specLabel(x.standardCode, x.specCode)).join(', ')}
+              </p>
+            )}
+            {!linkedHere && dup && (
+              <p className="mt-1 text-[11px] text-rose-800 whitespace-normal" data-testid={`dup-${item._id}`}>
+                <Copy className="w-3 h-3 inline-block mr-1 -mt-0.5" />
+                Duplicate of <span className="font-semibold">“{dup.name}”</span>
+                {dup.standardCode
+                  ? ` (already filed under ${specLabel(dup.standardCode, dup.specCode)}${dup.appendix ? ` · Appendix ${dup.appendix}` : ''})`
+                  : ' (also not filed yet)'}
+                {!readOnly && (
+                  <button
+                    onClick={() => {
+                      if (window.confirm(`Delete "${title}"?\n\nIt is the same file as "${dup.name}" (same size and name), which stays in the library.`)) deleteMutation.mutate(item._id);
+                    }}
+                    disabled={deleteMutation.isPending}
+                    data-testid={`dup-delete-${item._id}`}
+                    className="ml-2 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    Delete duplicate
+                  </button>
+                )}
+              </p>
+            )}
+            {!linkedHere && apSuggest && (
+              <p className="mt-1 text-[11px] text-indigo-800 whitespace-normal" data-testid={`appendix-suggest-${item._id}`}>
+                <BookMarked className="w-3 h-3 inline-block mr-1 -mt-0.5" />
+                {apSuggest.source === 'folder' && apSuggest.folder ? <>In the folder “{apSuggest.folder}”: </> : null}
+                <span className="font-semibold">Appendix {apSuggest.label}</span> → {apSuggest.citedIn.join(', ')}
+                {!readOnly && (
+                  <button
+                    onClick={() => assignAppendixMutation.mutate({ evidenceId: item._id, appendix: apSuggest.appendix })}
+                    disabled={assignAppendixMutation.isPending}
+                    data-testid={`appendix-accept-${item._id}`}
+                    className="ml-2 rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                  >
+                    Accept
+                  </button>
+                )}
+              </p>
+            )}
+            {!linkedHere && !excluded && !item.standardCode && item.metadata?.aiPlacement && (() => {
               const ai = item.metadata!.aiPlacement!;
               const pct = typeof ai.confidence === 'number' ? Math.round(ai.confidence * 100) : null;
               if (ai.kind === 'working_file') {
@@ -773,9 +958,14 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
               Essential for files that never appeared in the Review panel (bulk
               or direct uploads the matcher couldn't place). Never offered for a
               file excluded from the self-study. */}
-          {!readOnly && !excluded && (
-            assignFor === item._id ? (
-              <div className="flex flex-col gap-1">
+          {!readOnly && !excluded && !linkedHere && (
+            assignFor === item._id ? (() => {
+              const current = assignStd ? { standardCode: assignStd, specCode: assignStd === 'introduction' ? undefined : assignSpec || undefined } : null;
+              const same = (a: { standardCode: string; specCode?: string }, b: { standardCode: string; specCode?: string }) =>
+                a.standardCode === b.standardCode && (a.specCode || '') === (b.specCode || '');
+              const chosen = current && !assignList.some((x) => same(x, current)) ? [...assignList, current] : assignList;
+              return (
+              <div className="flex flex-col gap-1" data-testid={`assign-panel-${item._id}`}>
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => suggestMutation.mutate({ evidenceId: item._id })}
@@ -790,6 +980,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   </button>
                   <select
                     value={assignStd}
+                    data-testid={`assign-std-${item._id}`}
                     onChange={(e) => { setAssignStd(e.target.value); setAssignSpec(''); setAssignHint(null); }}
                     className="text-xs border border-gray-300 rounded px-1.5 py-1 max-w-[10rem]"
                   >
@@ -801,6 +992,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   </select>
                   <select
                     value={assignSpec}
+                    data-testid={`assign-spec-${item._id}`}
                     onChange={(e) => setAssignSpec(e.target.value)}
                     disabled={!assignStd || assignStd === 'introduction'}
                     className="text-xs border border-gray-300 rounded px-1.5 py-1 disabled:opacity-50"
@@ -811,19 +1003,46 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                     ))}
                   </select>
                   <button
-                    onClick={() => classifyMutation.mutate({ evidenceId: item._id, standardCode: assignStd, specCode: assignSpec })}
-                    disabled={!assignStd || classifyMutation.isPending}
+                    onClick={() => { if (current) { setAssignList(chosen); setAssignStd(''); setAssignSpec(''); setAssignHint(null); } }}
+                    disabled={!current}
+                    data-testid={`assign-add-${item._id}`}
+                    title="Add this Standard / spec and choose another one — the file is filed under every one you add"
+                    className="flex items-center gap-0.5 px-2 py-1 text-xs text-teal-700 bg-white border border-teal-300 rounded hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" /> Add another
+                  </button>
+                  <button
+                    onClick={() => classifyMutation.mutate({ evidenceId: item._id, specs: chosen })}
+                    disabled={chosen.length === 0 || classifyMutation.isPending}
+                    data-testid={`assign-save-${item._id}`}
                     className="px-2 py-1 text-xs text-white bg-teal-600 rounded hover:bg-teal-700 disabled:opacity-50"
                   >
                     Save
                   </button>
                   <button
-                    onClick={() => { setAssignFor(null); setAssignStd(''); setAssignSpec(''); setAssignHint(null); }}
+                    onClick={() => { setAssignFor(null); setAssignStd(''); setAssignSpec(''); setAssignHint(null); setAssignList([]); }}
                     className="px-2 py-1 text-xs text-gray-600 border border-gray-300 rounded hover:bg-gray-50"
                   >
                     Cancel
                   </button>
                 </div>
+                {assignList.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pl-1 text-[11px]" data-testid={`assign-chosen-${item._id}`}>
+                    <span className="text-gray-600">Filed under:</span>
+                    {assignList.map((x, i) => (
+                      <span key={`${x.standardCode}.${x.specCode || ''}`} className="inline-flex items-center gap-0.5 rounded-full bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-teal-800">
+                        {specLabel(x.standardCode, x.specCode)}{i === 0 ? ' (main)' : ''}
+                        <button
+                          onClick={() => setAssignList(assignList.filter((_, j) => j !== i))}
+                          className="text-teal-600 hover:text-red-600"
+                          aria-label={`Remove ${specLabel(x.standardCode, x.specCode)}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {assignHint && (
                   <div className="text-[11px] text-purple-700 pl-1">
                     <Sparkles className="w-3 h-3 inline-block mr-1 -mt-0.5" />
@@ -834,21 +1053,71 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   </div>
                 )}
               </div>
+              );
+            })() : appendixFor === item._id ? (
+              <div className="flex items-center gap-1" data-testid={`appendix-panel-${item._id}`}>
+                <select
+                  value={appendixChoice}
+                  data-testid={`appendix-select-${item._id}`}
+                  onChange={(e) => setAppendixChoice(e.target.value)}
+                  className="text-xs border border-gray-300 rounded px-1.5 py-1 max-w-[18rem]"
+                >
+                  <option value="">Appendix…</option>
+                  {appendices.map((a) => (
+                    <option key={a.appendix} value={String(a.appendix)}>{a.title} ({a.citedIn.length} answer{a.citedIn.length === 1 ? '' : 's'})</option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => assignAppendixMutation.mutate({ evidenceId: item._id, appendix: appendixChoice })}
+                  disabled={!appendixChoice || assignAppendixMutation.isPending}
+                  data-testid={`appendix-save-${item._id}`}
+                  className="px-2 py-1 text-xs text-white bg-indigo-600 rounded hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  Save
+                </button>
+                <button
+                  onClick={() => { setAppendixFor(null); setAppendixChoice(''); }}
+                  className="px-2 py-1 text-xs text-gray-600 border border-gray-300 rounded hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+              </div>
             ) : (
+              <>
               <button
-                onClick={() => { setAssignFor(item._id); setAssignStd(item.standardCode || ''); setAssignSpec(item.specCode || ''); setAssignHint(null); }}
+                onClick={() => {
+                  setAppendixFor(null);
+                  setAssignFor(item._id);
+                  setAssignStd('');
+                  setAssignSpec('');
+                  setAssignHint(null);
+                  setAssignList(item.standardCode
+                    ? [{ standardCode: item.standardCode, specCode: item.specCode }, ...(item.metadata?.linkedSpecs || [])]
+                    : []);
+                }}
                 className={`flex items-center gap-1 px-2 py-1 text-xs rounded border transition-colors whitespace-nowrap ${
                   item.standardCode
                     ? 'text-gray-600 bg-gray-50 border-gray-200 hover:bg-gray-100'
                     : 'text-amber-800 bg-amber-100 border-amber-300 hover:bg-amber-200'
                 }`}
-                title={item.standardCode ? 'Change the Standard for this file' : 'Assign this file to a Standard'}
+                title={item.standardCode ? 'Change the Standards for this file (you can choose several)' : 'Assign this file to one or more Standards'}
               >
                 {item.standardCode ? 'Change Standard' : 'Assign to Standard'}
               </button>
+              {appendices.length > 0 && (
+                <button
+                  onClick={() => { setAssignFor(null); setAppendixFor(item._id); setAppendixChoice(insight?.appendix ? String(insight.appendix.appendix) : ''); }}
+                  data-testid={`assign-appendix-${item._id}`}
+                  className="flex items-center gap-1 px-2 py-1 text-xs rounded border text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100 whitespace-nowrap"
+                  title="File it under an appendix of your self-study — it is linked to every answer that cites that appendix"
+                >
+                  Assign to Appendix
+                </button>
+              )}
+              </>
             )
           )}
-          {!readOnly && (
+          {!readOnly && !linkedHere && (
             <button
               onClick={() => handleDelete(item._id, title)}
               disabled={deleteMutation.isPending}
@@ -869,7 +1138,12 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     spec: { code: string; title: string },
   ) => {
     const items = evidenceByStandard[standardCode]?.[spec.code] || [];
-    if (items.length === 0) return null;
+    const key = `${standardCode}.${spec.code}`;
+    const linked = linkedBySpec[key];
+    const extra = linked?.extra || [];
+    const apNum = (l: string) => appendixOfName(`Appendix ${l}`)?.n ?? 99;
+    const apGroups = Object.entries(linked?.byAppendix || {}).sort((a, b) => apNum(a[0]) - apNum(b[0]));
+    if (items.length === 0 && extra.length === 0 && apGroups.length === 0) return null;
 
     return (
       <div key={spec.code} id={`file-spec-${standardCode}-${spec.code}`} className="mb-3 scroll-mt-4">
@@ -879,11 +1153,32 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
           </span>
           <span className="text-gray-500">{spec.title}</span>
           <span className="text-xs text-gray-400 ml-auto">
-            {items.length} file{items.length !== 1 ? 's' : ''}
+            {items.length + extra.length} file{items.length + extra.length !== 1 ? 's' : ''}
           </span>
         </div>
         <div className="ml-2 border-l-2 border-gray-100 pl-2 mt-1">
-          {items.map(renderEvidenceItem)}
+          {items.map((it) => renderEvidenceItem(it))}
+          {extra.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: key }))}
+          {apGroups.map(([label, files]) => {
+            const gk = `link:${key}:${label}`;
+            const open = expandedStandards.has(gk);
+            const entry = appendices.find((a) => a.label === label);
+            return (
+              <div key={gk} data-testid={`appendix-link-group-${key}-${label}`}>
+                <button
+                  onClick={() => toggleStandard(gk)}
+                  className="w-full flex items-center gap-2 py-1.5 px-3 text-left text-xs text-indigo-800 hover:bg-indigo-50 rounded"
+                  title={`This answer cites Appendix ${label}; its files are filed under another answer and linked here`}
+                >
+                  {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  <BookMarked className="w-3.5 h-3.5" />
+                  <span className="font-medium">{entry?.title || `Appendix ${label}`}</span>
+                  <span className="text-indigo-600/80">— {files.length} linked file{files.length === 1 ? '' : 's'} (this answer cites it)</span>
+                </button>
+                {open && <div className="ml-4">{files.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: gk }))}</div>}
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -939,7 +1234,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 })
               )}
             {/* Show empty state if no files for this standard */}
-            {fileCount === 0 && (
+            {fileCount === 0 && !Object.keys(linkedBySpec).some((k) => k.startsWith(`${standard.code}.`)) && (
               <div className="py-6 text-center text-sm text-gray-400">
                 No files uploaded for this standard yet.
               </div>
@@ -955,7 +1250,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // own section at the top — otherwise intro-referenced appendices are stored
   // but never shown in the library.
   const renderIntroductionAccordion = () => {
-    const introFiles = Object.values(evidenceByStandard['introduction'] || {}).flat();
+    const introFiles = sortByLibraryOrder(Object.values(evidenceByStandard['introduction'] || {}).flat(), evidenceOrderFields);
     if (introFiles.length === 0) return null;
     const isExpanded = expandedStandards.has('introduction');
     return (
@@ -979,7 +1274,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
         </button>
         {isExpanded && (
           <div className="px-4 pb-4 pt-3 border-t border-gray-100">
-            {introFiles.map(renderEvidenceItem)}
+            {introFiles.map((it) => renderEvidenceItem(it))}
           </div>
         )}
       </div>
@@ -991,7 +1286,8 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // their own section so a dropped file is visible immediately; approving it in
   // the Review rail moves it under its standard.
   const renderUnassignedAccordion = () => {
-    const unassignedFiles = Object.values(evidenceByStandard['unassigned'] || {}).flat();
+    const unassignedFiles = sortByLibraryOrder(Object.values(evidenceByStandard['unassigned'] || {}).flat(), evidenceOrderFields);
+    const byFolder = unassignedFiles.filter((f) => !!insightById.get(f._id)?.appendixSuggestion).length;
     if (unassignedFiles.length === 0) return null;
     const isExpanded = expandedStandards.has('unassigned');
     // Files the AI recommended a Standard (+ specification) for — "Use Recommended"
@@ -1073,11 +1369,22 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   >
                     Accept all suggestions at 75% or higher ({confident})
                   </button>
+                  <button
+                    onClick={() => { setAppendixStatus(''); routeByFolderMutation.mutate(); }}
+                    disabled={routeByFolderMutation.isPending || byFolder === 0}
+                    data-testid="route-by-appendix-folder"
+                    title="File every file whose name or folder names an appendix (e.g. “APPENDIX XVI …”) under that appendix — linked to every answer that cites it"
+                    className="flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-1 font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    {routeByFolderMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookMarked className="w-3.5 h-3.5" />}
+                    File by appendix folder ({byFolder})
+                  </button>
+                  {appendixStatus && <span className="text-indigo-800" data-testid="route-by-appendix-status">{appendixStatus}</span>}
                   {aiPlaceStatus && <span className="text-gray-600" data-testid="ai-place-status">{aiPlaceStatus}</span>}
                 </div>
               );
             })()}
-            {unassignedFiles.map(renderEvidenceItem)}
+            {unassignedFiles.map((it) => renderEvidenceItem(it))}
           </div>
         )}
       </div>
@@ -1111,7 +1418,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
         </button>
         {isExpanded && (
           <div className="px-4 pb-4 pt-3 border-t border-gray-100">
-            {excludedItems.map(renderEvidenceItem)}
+            {excludedItems.map((it) => renderEvidenceItem(it))}
           </div>
         )}
       </div>
@@ -1140,7 +1447,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             {readerReportItems.length} file{readerReportItems.length !== 1 ? 's' : ''}
           </span>
         </button>
-        {isExpanded && <div className="px-4 pb-4 pt-3 border-t border-gray-100">{readerReportItems.map(renderEvidenceItem)}</div>}
+        {isExpanded && <div className="px-4 pb-4 pt-3 border-t border-gray-100">{readerReportItems.map((it) => renderEvidenceItem(it))}</div>}
       </div>
     );
   };
@@ -1170,6 +1477,10 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
               <Upload className="w-4 h-4 flex-shrink-0" />
               Upload File
             </button>
+            <FolderCheck
+              submissionId={submissionId}
+              onUploaded={() => queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] })}
+            />
             <button
               onClick={() => {
                 setShowUploadForm(false);

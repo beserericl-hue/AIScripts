@@ -18,6 +18,7 @@
  *    Enter selects, Space toggles the card's checkbox.
  */
 import { isCvDoc } from './evidenceDocKinds';
+import { sortByLibraryOrder } from '../../../FileLibrary/libraryOrder';
 import { stripGlyphNames } from './glyphNames';
 import { useLinkedSyllabi } from './useLinkedSyllabi';
 import { BulkUploadResults, BulkUploadRow } from '../../BulkUploadResults';
@@ -1050,7 +1051,12 @@ export function ItemCardList({
     );
   }
   if (selectedKey === PAPERS_KEY) {
-    const papers = (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus' && !isCvDoc(d as any));
+    // Appendix order (I, II … XXIII), then standard/spec, then name — the
+    // order of the coordinator's appendix table of contents.
+    const papers = sortByLibraryOrder(
+      (evidenceDocs || []).filter((d) => d.docSubKind !== 'syllabus' && !isCvDoc(d as any)),
+      (d: any) => ({ name: d.sourceFilename || d.fileName || d.title, sourcePath: d.sourcePath, std: d.resolvedStd || d.routing?.std, spec: d.resolvedSpec || d.routing?.spec })
+    );
     return (
       <EvidenceDocsView
         docs={papers}
