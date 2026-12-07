@@ -88,6 +88,23 @@ describe('link a file to an appendix file', () => {
     expect(Array.from(sel.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(['Appendix II', 'Appendix XVI']);
   });
 
+  it('NEGATIVE: "Appendix 1 …" and "APPENDIX I …" are ONE group (no Arabic/Roman split)', async () => {
+    const a1 = doc('a1', 'Appendix 1 Program map.pdf');
+    const aI = doc('aI', 'APPENDIX I Faculty roster.pdf');
+    mount([a1, aI, loose], [
+      { id: 'a1', appendix: { appendix: 1, label: '1', source: 'name' }, linkedFiles: [], appendixParent: null },
+      { id: 'aI', appendix: { appendix: 1, label: 'I', source: 'name' }, linkedFiles: [], appendixParent: null },
+      { id: 'ls', appendix: null, linkedFiles: [], appendixParent: null },
+    ]);
+    const group = await screen.findByTestId('file-library-unassigned');
+    fireEvent.click(within(group).getByText('Unassigned'));
+    fireEvent.click(await screen.findByTestId('link-parent-ls'));
+    const sel = screen.getByTestId('parent-select-ls') as HTMLSelectElement;
+    const groups = Array.from(sel.querySelectorAll('optgroup'));
+    expect(groups.map((g) => g.label)).toEqual(['Appendix I']);
+    expect(groups[0].querySelectorAll('option').length).toBe(2);
+  });
+
   it('NEGATIVE: with no appendix file in the library there is no link button; a reader sees the list but cannot link or unlink', async () => {
     mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }]);
     const group = await screen.findByTestId('file-library-unassigned');

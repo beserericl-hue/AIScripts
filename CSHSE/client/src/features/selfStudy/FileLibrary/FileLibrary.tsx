@@ -1161,16 +1161,23 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                       is an appendix file only because of its folder ("2026
                       TRANSFER DATA.xlsx" in "APPENDIX XVI …/") still says which. */}
                   {(() => {
-                    const groups = new Map<string, { n: number; files: Evidence[] }>();
+                    // Keyed by appendix NUMBER ("Appendix 1" and "APPENDIX I" are one
+                    // group), always labelled in Roman numerals like the self-study.
+                    const roman = (n: number) => {
+                      let out = '';
+                      for (const [v, s] of [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']] as const) {
+                        while (n >= v) { out += s; n -= v; }
+                      }
+                      return out;
+                    };
+                    const groups = new Map<number, Evidence[]>();
                     for (const a of appendixFiles) {
                       if (a._id === item._id) continue;
                       const ap = insightById.get(a._id)?.appendix;
-                      if (!ap) continue;
-                      const g = groups.get(ap.label) || { n: ap.appendix, files: [] };
-                      g.files.push(a);
-                      groups.set(ap.label, g);
+                      if (!ap?.appendix) continue;
+                      groups.set(ap.appendix, [...(groups.get(ap.appendix) || []), a]);
                     }
-                    return [...groups.entries()].sort((x, y) => x[1].n - y[1].n).map(([label, g]) => (
+                    return [...groups.entries()].sort((x, y) => x[0] - y[0]).map(([n, files]) => [roman(n), { files }] as const).map(([label, g]) => (
                       <optgroup key={label} label={`Appendix ${label}`} data-testid={`parent-group-${label}`}>
                         {g.files.map((a) => (
                           <option key={a._id} value={a._id}>
