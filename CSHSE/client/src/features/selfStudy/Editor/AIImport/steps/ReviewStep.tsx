@@ -383,6 +383,32 @@ function FullReviewStep(): JSX.Element {
     return t;
   }, [buckets]);
 
+  // Kennesaw 2026-12-07: "352 approved" next to "241 narratives" read as a
+  // contradiction — approvals also cover introductions, CVs and appendix files,
+  // and the raw id set keeps ids of items that were later split or removed.
+  // Count only items that exist now, by kind, against their total.
+  const approvalSummary = useMemo(() => {
+    const has = (id: string) => approvedIds.has(id);
+    const kinds: Array<[string, string[]]> = [
+      ['answer text', Object.values(buckets).flatMap((b) => b.narratives.map((x) => x.sectionId))],
+      ['evidence excerpts', Object.values(buckets).flatMap((b) => b.evidenceText.map((x) => x.sectionId))],
+      ['files', Object.values(buckets).flatMap((b) => b.evidenceFiles.map((x) => x.sectionId))],
+      ['introduction items', Object.values(introductions || {}).flatMap((ib: any) => (ib?.items || []).map((x: any) => x.sectionId))],
+      ['faculty CVs', (cvs || []).map((c: any) => c.sectionId)],
+      ['appendix documents', (evidenceDocs || []).map((e: any) => e.sectionId)],
+    ];
+    let done = 0, total = 0;
+    const lines: string[] = [];
+    for (const [label, ids] of kinds) {
+      if (!ids.length) continue;
+      const d = ids.filter(has).length;
+      done += d;
+      total += ids.length;
+      lines.push(`${label}: ${d} of ${ids.length}`);
+    }
+    return { done, total, tip: `Approved so far — every item in Review, not only the counts on the left:\n${lines.join('\n')}` };
+  }, [approvedIds, buckets, introductions, cvs, evidenceDocs]);
+
   const apply = useAIImportStore((s) => s.apply);
   const status = useAIImportStore((s) => s.status);
   const isApplying = status === 'applying';
@@ -1172,7 +1198,14 @@ function FullReviewStep(): JSX.Element {
               </button>
             </React.Fragment>
           ))}
-          {approvedIds.size > 0 && <> · <span className="text-emerald-700">{approvedIds.size} approved</span></>}
+          {approvalSummary.done > 0 && (
+            <>
+              {' '}·{' '}
+              <span className="text-emerald-700 cursor-help" data-testid="approved-summary" title={approvalSummary.tip}>
+                {approvalSummary.done} of {approvalSummary.total} items approved
+              </span>
+            </>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {/* Up/down panel navigation — previous / next panel in document order

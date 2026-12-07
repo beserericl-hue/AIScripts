@@ -663,6 +663,29 @@ export function NarrativeEditor({
               )}
             </div>
             <p className="text-sm text-teal-700">{standardText}</p>
+            {/* Kennesaw 2026-12-07: "AI has validated all the standards … Do I need
+                to manually validate this since it is in yellow? Not clear." Say
+                what the colour means and what (if anything) to do. */}
+            {!isValidating && (effectiveVerdict === 'needs_improvement' || effectiveVerdict === 'fail') && (
+              <div
+                data-testid="ai-verdict-explainer"
+                className={`mt-2 rounded border px-3 py-2 text-xs ${effectiveVerdict === 'fail' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}
+              >
+                {effectiveVerdict === 'needs_improvement' ? (
+                  <>
+                    <span className="font-semibold">The AI has reviewed this answer: Needs improvement.</span> You don’t need to validate it by hand,
+                    and it does <span className="font-semibold">not</span> stop you from submitting. Click{' '}
+                    <button type="button" className="underline font-medium" onClick={() => setAiReportOpen(true)}>AI evaluation</button> to see what it could not find.
+                    Then either add it to the answer and click Validate to re-check, or — if it is already in an appendix — leave a note for the reader when you submit.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold">The AI has reviewed this answer: Fail.</span> Submission is blocked until this answer is improved and re-checked. Click{' '}
+                    <button type="button" className="underline font-medium" onClick={() => setAiReportOpen(true)}>AI evaluation</button> to see what is missing, edit the answer, then click Validate.
+                  </>
+                )}
+              </div>
+            )}
             {specParts.length > 0 && (
               <div className="mt-2 rounded border border-teal-200 bg-white/70 px-3 py-2" data-testid="editor-parts-panel">
                 <p className="text-xs font-semibold text-teal-800">
