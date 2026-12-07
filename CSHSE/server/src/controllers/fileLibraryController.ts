@@ -50,7 +50,7 @@ async function liveLibrary(submissionId: any): Promise<any[]> {
     isDeleted: { $ne: true },
     isCurrentVersion: { $ne: false },
   })
-    .select('-file.data -extractedText')
+    .select('-file.data -extractedText -metadata.description')
     .lean();
 }
 
