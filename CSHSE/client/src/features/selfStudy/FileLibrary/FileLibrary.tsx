@@ -149,6 +149,10 @@ export interface FileInsight {
   appendix?: { appendix: number; label: string; source: string; folder?: string; title?: string; citedIn?: string[] } | null;
   appendixSuggestion?: { appendix: number; label: string; title: string; citedIn: string[]; source: string; folder?: string } | null;
   duplicateOf?: LibRef | null;
+  /** The appendix FILE this file is linked to ("Link to appendix file"). */
+  appendixParent?: { id: string; name: string; appendix?: string | null } | null;
+  /** Files linked to this appendix file — listed with it. */
+  linkedFiles?: Array<{ id: string; name: string; size: number }>;
 }
 
 const specLabel = (std?: string | null, spec?: string | null) =>
@@ -220,6 +224,11 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   const [appendixFor, setAppendixFor] = useState<string | null>(null);
   const [appendixChoice, setAppendixChoice] = useState('');
   const [appendixStatus, setAppendixStatus] = useState('');
+  // "Link to appendix file" — the file whose picker is open + the chosen appendix file.
+  const [parentFor, setParentFor] = useState<string | null>(null);
+  const [parentChoice, setParentChoice] = useState('');
+  // Appendix files whose "Linked files" list is open.
+  const [openLinked, setOpenLinked] = useState<Set<string>>(new Set());
 
   // Fetch standards definitions — LEVEL-AWARE (the submission's degree level) so
   // the Standard/Spec choices match this program, not the flat default.
@@ -504,6 +513,20 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to file it under the appendix'),
   });
 
+  // Link a file to an appendix FILE (parentId null = unlink).
+  const parentMutation = useMutation({
+    mutationFn: async (v: { evidenceId: string; parentId: string | null }) => {
+      const res = await api.put(`${API_BASE}/submissions/${submissionId}/evidence-library/${v.evidenceId}/appendix-parent`, { parentId: v.parentId });
+      return res.data;
+    },
+    onSuccess: (_d, v) => {
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setParentFor(null); setParentChoice('');
+      if (v.parentId) setOpenLinked((prev) => new Set(prev).add(v.parentId!));
+    },
+    onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to link the file to the appendix file'),
+  });
+
   // "File by appendix folder" — every unassigned file whose name or delivered
   // folder names an appendix the self-study cites.
   const routeByFolderMutation = useMutation({
@@ -745,6 +768,18 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     );
   };
 
+  // Appendix FILES a file can be linked to: named / foldered / assigned to an
+  // appendix, and not themselves linked to another appendix file.
+  const appendixFiles = useMemo(
+    () =>
+      sortByLibraryOrder(
+        allEvidence.filter((e) => e.evidenceType !== 'url' && !!insightById.get(e._id)?.appendix && !insightById.get(e._id)?.appendixParent),
+        evidenceOrderFields
+      ),
+    [allEvidence, insightById]
+  );
+  const evidenceById = useMemo(() => new Map(allEvidence.map((e) => [e._id, e])), [allEvidence]);
+
   const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string } = {}) => {
     const title =
       item.evidenceType === 'url'
@@ -758,6 +793,8 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     const extraSpecs = item.metadata?.linkedSpecs || [];
     const dup = insight?.duplicateOf;
     const apSuggest = !item.standardCode && !excluded ? insight?.appendixSuggestion : null;
+    const parentRef = insight?.appendixParent || null;
+    const kids = insight?.linkedFiles || [];
 
     return (
       <div
@@ -837,6 +874,63 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 Appendix {route.appendix}{route.course ? ` (${route.course})` : ''}
                 {route.citedIn && route.citedIn.length > 0 && <> → linked to {route.citedIn.join(', ')}</>}
               </p>
+            )}
+            {parentRef && (
+              <p className="mt-0.5 text-[11px] text-violet-800" data-testid={`appendix-parent-${item._id}`}>
+                <Link2 className="w-3 h-3 inline-block mr-1 -mt-0.5" />
+                Linked to appendix file <span className="font-semibold">“{parentRef.name}”</span>
+                {!readOnly && !linkedHere && (
+                  <button
+                    onClick={() => parentMutation.mutate({ evidenceId: item._id, parentId: null })}
+                    disabled={parentMutation.isPending}
+                    data-testid={`appendix-unlink-${item._id}`}
+                    className="ml-2 rounded border border-violet-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-violet-700 hover:bg-violet-50 disabled:opacity-50"
+                  >
+                    Unlink
+                  </button>
+                )}
+              </p>
+            )}
+            {kids.length > 0 && (
+              <div className="mt-1" data-testid={`appendix-linked-files-${item._id}`}>
+                <button
+                  onClick={() => setOpenLinked((prev) => { const n = new Set(prev); if (n.has(item._id)) n.delete(item._id); else n.add(item._id); return n; })}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-800 hover:underline"
+                  data-testid={`appendix-linked-toggle-${item._id}`}
+                >
+                  {openLinked.has(item._id) ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  {kids.length} linked file{kids.length === 1 ? '' : 's'}
+                </button>
+                {openLinked.has(item._id) && (
+                  <ul className="mt-0.5 ml-4 space-y-0.5 border-l-2 border-violet-100 pl-2" data-testid={`appendix-linked-list-${item._id}`}>
+                    {kids.map((k) => {
+                      const kev = evidenceById.get(k.id);
+                      return (
+                        <li key={k.id} className="flex items-center gap-2 text-[11px] text-gray-700">
+                          <button onClick={() => handleDownload(k.id, k.name)} className="text-teal-600 hover:text-teal-800" title="Download">
+                            <Download className="w-3 h-3" />
+                          </button>
+                          <span className="truncate">{k.name}</span>
+                          <span className="text-gray-400">{formatFileSize(k.size)}</span>
+                          {kev && isPreviewableType(kev) && (
+                            <button onClick={() => setPreviewEvidence(kev)} className="text-indigo-700 hover:underline">Preview</button>
+                          )}
+                          {!readOnly && !linkedHere && (
+                            <button
+                              onClick={() => parentMutation.mutate({ evidenceId: k.id, parentId: null })}
+                              disabled={parentMutation.isPending}
+                              data-testid={`appendix-linked-unlink-${k.id}`}
+                              className="text-violet-700 hover:underline disabled:opacity-50"
+                            >
+                              Unlink
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
             {!linkedHere && item.standardCode && extraSpecs.length > 0 && (
               <p className="mt-0.5 text-[11px] text-sky-800" data-testid={`also-filed-${item._id}`}>
@@ -1054,7 +1148,37 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 )}
               </div>
               );
-            })() : appendixFor === item._id ? (
+            })() : parentFor === item._id ? (
+              <div className="flex items-center gap-1" data-testid={`parent-panel-${item._id}`}>
+                <select
+                  value={parentChoice}
+                  data-testid={`parent-select-${item._id}`}
+                  onChange={(e) => setParentChoice(e.target.value)}
+                  className="text-xs border border-gray-300 rounded px-1.5 py-1 max-w-[22rem]"
+                >
+                  <option value="">Appendix file…</option>
+                  {appendixFiles.filter((a) => a._id !== item._id).map((a) => (
+                    <option key={a._id} value={a._id}>
+                      {prettyFileName(a)}{a.standardCode ? ` (${specLabel(a.standardCode, a.specCode)})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => parentMutation.mutate({ evidenceId: item._id, parentId: parentChoice })}
+                  disabled={!parentChoice || parentMutation.isPending}
+                  data-testid={`parent-save-${item._id}`}
+                  className="px-2 py-1 text-xs text-white bg-violet-600 rounded hover:bg-violet-700 disabled:opacity-50"
+                >
+                  Link
+                </button>
+                <button
+                  onClick={() => { setParentFor(null); setParentChoice(''); }}
+                  className="px-2 py-1 text-xs text-gray-600 border border-gray-300 rounded hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : appendixFor === item._id ? (
               <div className="flex items-center gap-1" data-testid={`appendix-panel-${item._id}`}>
                 <select
                   value={appendixChoice}
@@ -1114,6 +1238,17 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   Assign to Appendix
                 </button>
               )}
+              {item.evidenceType !== 'url' && kids.length === 0 && appendixFiles.some((a) => a._id !== item._id) && (
+                <button
+                  onClick={() => { setAssignFor(null); setAppendixFor(null); setParentFor(item._id); setParentChoice(parentRef?.id || ''); }}
+                  data-testid={`link-parent-${item._id}`}
+                  className="flex items-center gap-1 px-2 py-1 text-xs rounded border text-violet-700 bg-violet-50 border-violet-200 hover:bg-violet-100 whitespace-nowrap"
+                  title="Attach this file to an appendix file (e.g. a rubric to “APPENDIX XVI … Course”). The appendix lists it, and the AI reads it with the appendix."
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  {parentRef ? 'Change appendix file' : 'Link to appendix file'}
+                </button>
+              )}
               </>
             )
           )}
@@ -1157,7 +1292,12 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
           </span>
         </div>
         <div className="ml-2 border-l-2 border-gray-100 pl-2 mt-1">
-          {items.map((it) => renderEvidenceItem(it))}
+          {items
+            .filter((it) => {
+              const pid = insightById.get(it._id)?.appendixParent?.id;
+              return !pid || !items.some((p) => p._id === pid);
+            })
+            .map((it) => renderEvidenceItem(it))}
           {extra.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: key }))}
           {apGroups.map(([label, files]) => {
             const gk = `link:${key}:${label}`;

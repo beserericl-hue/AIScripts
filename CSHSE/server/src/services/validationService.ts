@@ -193,9 +193,23 @@ export class ValidationService {
       // Routed-to-this-spec items first; un-routed only fills leftover budget.
       // A curriculum-matrix document is never evidence for an evaluation.
       const isRouted = (e: any) =>
+        e?._viaAppendixParent === true ||
         (e?.standardCode === standardCode && e?.specCode === specCode) ||
         (Array.isArray(e?.metadata?.linkedSpecs) && e.metadata.linkedSpecs.some((l: any) => String(l?.standardCode) === standardCode && String(l?.specCode) === specCode)) ||
         (Array.isArray(e?.metadata?.appendixRoute?.citedIn) && e.metadata.appendixRoute.citedIn.includes(`${standardCode}.${specCode}`));
+      // Files linked to an appendix FILE read with it (File Library "Link to
+      // appendix file"): a rubric or handout that belongs to a routed appendix.
+      const routedParentIds = ev.filter((e: any) => isRouted(e)).map((e: any) => String(e._id));
+      if (routedParentIds.length) {
+        const have = new Set(ev.map((e: any) => String(e._id)));
+        const kids: any[] = await SupportingEvidence.find({
+          submissionId, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false },
+          'metadata.appendixParentId': { $in: routedParentIds },
+        })
+          .select('description metadata.description metadata.appendixParentId extractedText standardCode specCode tags file.originalName file.s3Key file.mimeType')
+          .lean();
+        for (const k of kids) if (!have.has(String(k._id))) ev.push({ ...k, _viaAppendixParent: true });
+      }
       const ranked = withoutCurriculumMatrixDocuments(ev).slice().sort((a, b) => (isRouted(a) ? 0 : 1) - (isRouted(b) ? 0 : 1));
       // Files filed under THIS spec are read in full — an appendix of minutes
       // runs to 20k chars, and at the old 1,200-char clip the evaluator only saw
@@ -273,12 +287,16 @@ export class ValidationService {
       if (citedAppendixNumbers(plain).size && evidenceTexts.length < MAX_ITEMS && used < TOTAL_BUDGET) {
         const already = new Set(ranked.filter(isRouted).map((e: any) => String(e._id)));
         const lib: any[] = await SupportingEvidence.find({ submissionId, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false } })
-          .select('description metadata.description extractedText file.originalName url.title tags')
+          .select('description metadata.description metadata.appendixParentId extractedText file.originalName url.title tags')
           .lean();
+        const libName = new Map(lib.map((f: any) => [String(f._id), String(f.file?.originalName || f.url?.title || f.description || '')]));
         const candidates: CitedCandidate[] = withoutCurriculumMatrixDocuments(lib)
           .map((f: any) => ({
             id: String(f._id),
-            name: String(f.file?.originalName || f.url?.title || f.description || ''),
+            // A file linked to an appendix file counts as part of that appendix.
+            name: f.metadata?.appendixParentId && libName.get(String(f.metadata.appendixParentId))
+              ? `${libName.get(String(f.metadata.appendixParentId))} — ${f.file?.originalName || f.description || ''}`
+              : String(f.file?.originalName || f.url?.title || f.description || ''),
             text: String((f.metadata?.description || '').length >= (f.extractedText || '').length ? f.metadata?.description || '' : f.extractedText || ''),
             isLinkedPage: (f.tags || []).includes(LINKED_PAGE_TAG),
           }))

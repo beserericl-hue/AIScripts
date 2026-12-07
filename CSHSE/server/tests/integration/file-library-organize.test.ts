@@ -280,3 +280,70 @@ describe('6. check a folder against the library', () => {
     expect(r.status).toBe(400);
   });
 });
+
+// Kennesaw (2026-12-07): "link a file to an appendix file — when the appendix
+// is shown, the list of linked files appears along with the appendix file."
+describe('7. link a file to an appendix file', () => {
+  const link = (sub: any, token: string, id: any, parentId: any) =>
+    request(app).put(`/api/submissions/${sub._id}/evidence-library/${id}/appendix-parent`)
+      .set('Authorization', `Bearer ${token}`).send({ parentId });
+  const insight = async (sub: any, token: string, id: any) => {
+    const r = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    return r.body.files.find((x: any) => x.id === String(id));
+  };
+
+  it('POSITIVE: the appendix lists its linked files; the file shows its appendix; unlink removes it', async () => {
+    const { sub, token, mk } = await setup();
+    const appx = await mk('APPENDIX XVI HS 3110 Human Services Delivery Course.docx', { standardCode: '11', specCode: 'a' });
+    const rubric = await mk('Podcast_Final_Rubric.docx');
+    const video = await mk('Week 3 lecture.mp4');
+    expect((await link(sub, token, rubric._id, appx._id)).status).toBe(200);
+    expect((await link(sub, token, video._id, appx._id)).status).toBe(200);
+    const a = await insight(sub, token, appx._id);
+    expect(a.linkedFiles.map((f: any) => f.name)).toEqual(['Podcast_Final_Rubric.docx', 'Week 3 lecture.mp4']);
+    const r = await insight(sub, token, rubric._id);
+    expect(r.appendixParent).toMatchObject({ id: String(appx._id), name: 'APPENDIX XVI HS 3110 Human Services Delivery Course.docx', appendix: 'XVI' });
+    expect((await link(sub, token, rubric._id, null)).status).toBe(200);
+    expect((await insight(sub, token, appx._id)).linkedFiles.map((f: any) => f.name)).toEqual(['Week 3 lecture.mp4']);
+    expect((await insight(sub, token, rubric._id)).appendixParent).toBeNull();
+  });
+
+  it('NEGATIVE: not to a non-appendix file, not to itself, no chains, not by a reader, not across submissions', async () => {
+    const { sub, token, mk } = await setup();
+    const appx = await mk('APPENDIX XVI HS 3110 Course.docx', { standardCode: '11', specCode: 'a' });
+    const plain = await mk('Brochure.pdf');
+    const child = await mk('Rubric.docx');
+    const other = await mk('Handout.docx');
+    expect((await link(sub, token, child._id, plain._id)).status).toBe(400);
+    expect((await link(sub, token, appx._id, appx._id)).status).toBe(400);
+    expect((await link(sub, token, child._id, appx._id)).status).toBe(200);
+    // child is linked → cannot be a parent; appx has children → cannot be linked itself
+    const appx2 = await mk('APPENDIX XVII Policy Course.docx');
+    expect((await link(sub, token, other._id, child._id)).status).toBe(400);
+    expect((await link(sub, token, appx._id, appx2._id)).status).toBe(400);
+    const { user: reader } = await createUser({ role: 'reader' });
+    const rr = await request(app).put(`/api/submissions/${sub._id}/evidence-library/${other._id}/appendix-parent`)
+      .set('Authorization', `Bearer ${signTokenFor(reader)}`).send({ parentId: String(appx._id) });
+    expect(rr.status).toBe(403);
+    const s2 = await setup();
+    const foreign = await s2.mk('APPENDIX XVI Other school.docx');
+    expect((await link(sub, token, other._id, foreign._id)).status).toBe(404);
+    expect((await insight(sub, token, appx._id)).linkedFiles.map((f: any) => f.name)).toEqual(['Rubric.docx']);
+  });
+});
+
+describe('7b. a linked file is filed with its appendix', () => {
+  it('POSITIVE: an unassigned file linked to an appendix file is filed where the appendix is; NEGATIVE: an already-filed file keeps its own filing', async () => {
+    const { sub, token, mk } = await setup();
+    const appx = await mk('APPENDIX XVI HS 3110 Course.docx', { standardCode: '11', specCode: 'a' });
+    const loose = await mk('Rubric.docx');
+    const filed = await mk('Handout.docx', { standardCode: '16', specCode: 'c' });
+    for (const id of [loose._id, filed._id]) {
+      const r = await request(app).put(`/api/submissions/${sub._id}/evidence-library/${id}/appendix-parent`)
+        .set('Authorization', `Bearer ${token}`).send({ parentId: String(appx._id) });
+      expect(r.status).toBe(200);
+    }
+    expect(await get(loose._id)).toMatchObject({ standardCode: '11', specCode: 'a' });
+    expect(await get(filed._id)).toMatchObject({ standardCode: '16', specCode: 'c' });
+  });
+});

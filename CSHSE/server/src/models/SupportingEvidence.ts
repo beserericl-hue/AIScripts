@@ -85,6 +85,8 @@ export interface ISupportingEvidence extends Document {
     appendixRoute?: { appendix: string; standardCode: string; specCode?: string; citedIn: string[]; course?: string; source?: 'name' | 'folder' | 'assigned'; folder?: string; at: Date };
     /** Extra specs the coordinator filed it under ("Assign to Standard", several) — standardCode/specCode is the first. */
     linkedSpecs?: Array<{ standardCode: string; specCode?: string }>;
+    /** Linked to this appendix FILE (File Library "Link to appendix file"). */
+    appendixParentId?: string;
     /** When the fill-missing-text pass last tried this file (so a file with no
      *  readable text — .doc/.xls — is not retried forever). */
     textAttemptedAt?: Date;
@@ -229,6 +231,7 @@ const SupportingEvidenceSchema = new Schema<ISupportingEvidence>({
     linkedFrom: { type: Schema.Types.Mixed },
     // How the file was filed from the self-study's own appendix citations.
     appendixRoute: { type: Schema.Types.Mixed },
+    appendixParentId: { type: String },
     // Extra specs chosen in "Assign to Standard" (several); standardCode/specCode = the first.
     linkedSpecs: { type: Schema.Types.Mixed }
   },
