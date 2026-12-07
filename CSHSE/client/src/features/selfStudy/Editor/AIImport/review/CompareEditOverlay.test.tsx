@@ -131,13 +131,16 @@ describe('<CompareEditOverlay /> source pane (Bugs 1 + 4)', () => {
     expect(screen.getByText('located')).toBeInTheDocument();
   });
 
-  it('NEGATIVE: the whole-spec item (non-part) still highlights its whole anchor', async () => {
+  it('NEGATIVE: the whole-spec item (all parts) highlights all of its text across the parts and reports "located"', async () => {
     renderOverlay({ sectionId: 'job1:4.b', snippet: `${A}\n${B}\n${C}` });
     const pane = await screen.findByTestId('compare-source-pane');
     await waitFor(() => expect(pane.querySelector('[data-compare-match-start]')).not.toBeNull());
-    const start = pane.querySelector('[data-compare-match-start]') as HTMLElement;
-    expect(start.getAttribute('data-section-id')).toBe('job1:4.b');
-    expect(start.hasAttribute('data-compare-match-end')).toBe(true);
+    const hl = Array.from(pane.querySelectorAll('[data-compare-hl]')).map((e) => (e.textContent || '').trim());
+    expect(hl[0]).toBe('4b 1. A history of program evaluations');
+    expect(hl).toContain(A);
+    expect(hl[hl.length - 1]).toBe(C);
+    expect(hl.join(' ')).not.toMatch(/practicum logs/);
+    expect(screen.getByText('located')).toBeInTheDocument();
   });
 
   it('POSITIVE: the "Import reminder" system note is hidden; NEGATIVE: normal "Reminder:" text stays', async () => {
