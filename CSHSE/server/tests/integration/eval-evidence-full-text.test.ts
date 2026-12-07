@@ -81,4 +81,23 @@ describe('evaluator evidence', () => {
     await new ValidationService().validateSection({ submissionId: String(sub._id), standardCode: '3', specCode: 'b' });
     expect(warn.mock.calls.some((c) => /AI evaluation failed/.test(String(c[0])))).toBe(false);
   });
+  it('POSITIVE: a file filed under another spec but linked to this one (several Standards / appendix citedIn) is read in full; NEGATIVE: a link to a different spec is not', async () => {
+    const { sub } = await seed();
+    const mk = (name: string, text: string, metadata: any) => SupportingEvidence.create({
+      institutionId: sub.institutionId, submissionId: sub._id, uploadedBy: sub.submitterId, evidenceType: 'document',
+      standardCode: '16', specCode: 'c',
+      file: { filename: name, originalName: name, mimeType: 'application/pdf', size: 10, storageType: 's3', uploadedBy: sub.submitterId },
+      description: name, metadata: { description: text, ...metadata },
+    } as any);
+    await mk('Board roster.pdf', 'Roster ' + 'r'.repeat(5000) + ' LINKED-END', { linkedSpecs: [{ standardCode: '16', specCode: 'c' }, { standardCode: '3', specCode: 'b' }] });
+    await mk('APPENDIX III 3 Minutes 2026.pdf', 'Minutes ' + 'm'.repeat(5000) + ' CITEDIN-END', { appendixRoute: { appendix: 'III', standardCode: '16', specCode: 'c', citedIn: ['3.b', '16.c'] } });
+    await mk('Other.pdf', 'Other ' + 'o'.repeat(100) + ' OTHER-END', { linkedSpecs: [{ standardCode: '4', specCode: 'a' }] });
+    const spy = vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementation(async (req: any) => passing(req) as any);
+    await new ValidationService().validateSection({ submissionId: String(sub._id), standardCode: '3', specCode: 'b' });
+    const joined = (spy.mock.calls[0][0].supportingEvidenceText as string[]).join('\n');
+    expect(joined).toContain('LINKED-END');
+    expect(joined).toContain('CITEDIN-END');
+    expect(joined).not.toContain('OTHER-END');
+  });
 });
+
