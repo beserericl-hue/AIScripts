@@ -366,3 +366,90 @@ export function compareFolderWithLibrary(
     !out.replaced.some((r) => !r.identical);
   return out;
 }
+
+// ------------------------------------------------------------- appendix map
+
+export interface AppendixMapRow {
+  appendix: string;
+  appendixTitle: string;
+  file: string;
+  folder: string;
+  filedUnder: string;
+  status: string;
+  appendixCitedIn: string;
+  note: string;
+}
+
+/**
+ * The whole library as one list, in appendix order (Kennesaw, Monica
+ * 2026-12-08: "a complete list of the papers … that should align with
+ * Appendix vs. Standards"). One row per file, plus one row for every appendix
+ * the self-study cites that has NO file in the library, so a gap shows.
+ */
+export function appendixMapRows(
+  evs: any[],
+  catalog: AppendixCatalogEntry[],
+  dups: Map<string, DuplicateInfo>,
+  isExcluded: (ev: any) => boolean
+): AppendixMapRow[] {
+  const byNum = new Map(catalog.map((c) => [c.appendix, c]));
+  const byId = new Map(evs.map((e) => [String(e._id), e]));
+  const spec = (s?: string, p?: string) => (s ? `${s}${p ? '.' + p : ''}` : '');
+  const rows: Array<AppendixMapRow & { n: number }> = [];
+  const seen = new Set<number>();
+  for (const ev of evs) {
+    const id = String(ev._id);
+    const parent = ev?.metadata?.appendixParentId ? byId.get(String(ev.metadata.appendixParentId)) : undefined;
+    const ap = evidenceAppendix(ev) || (parent ? evidenceAppendix(parent) : null);
+    const cat = ap ? byNum.get(ap.appendix) : undefined;
+    if (ap) seen.add(ap.appendix);
+    const filed = [spec(ev.standardCode, ev.specCode), ...linkedSpecsOf(ev).map((x) => spec(x.standardCode, x.specCode))].filter(Boolean);
+    const parentFiled = parent ? spec(parent.standardCode, parent.specCode) : '';
+    const dup = dups.get(id);
+    let status: string;
+    if (isExcluded(ev)) status = 'Not part of the self-study (curriculum matrix)';
+    else if (dup) status = 'Duplicate copy';
+    else if (filed.length) status = 'Filed';
+    else if (parent) status = 'Filed with its appendix file';
+    else status = 'Not filed yet';
+    const notes: string[] = [];
+    if (dup) notes.push(`Same file as "${dup.name}"${dup.standardCode ? ` (filed under ${spec(dup.standardCode, dup.specCode)})` : ''}`);
+    if (parent) notes.push(`Linked to "${evidenceFileName(parent)}"${parentFiled ? ` (${parentFiled})` : ''}`);
+    if (ev.evidenceType === 'url') notes.push(`Link: ${ev.url?.url || ''}`);
+    const path = String(ev?.metadata?.sourcePath || '');
+    rows.push({
+      n: ap ? ap.appendix : 999,
+      appendix: ap ? `Appendix ${cat?.label || ap.label}` : '',
+      appendixTitle: cat?.title || (ap ? `Appendix ${ap.label}` : ''),
+      file: evidenceFileName(ev),
+      folder: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '',
+      filedUnder: filed.join(', ') || (parent ? parentFiled : ''),
+      status,
+      appendixCitedIn: (cat?.citedIn || []).join(', '),
+      note: notes.join('; '),
+    });
+  }
+  for (const c of catalog) {
+    if (seen.has(c.appendix)) continue;
+    rows.push({ n: c.appendix, appendix: `Appendix ${c.label}`, appendixTitle: c.title, file: '', folder: '', filedUnder: '', status: 'No file in the library', appendixCitedIn: c.citedIn.join(', '), note: 'Your self-study cites this appendix, but no file for it was found' });
+  }
+  rows.sort((a, b) => a.n - b.n || a.file.localeCompare(b.file, undefined, { numeric: true, sensitivity: 'base' }));
+  return rows.map(({ n: _n, ...r }) => r);
+}
+
+const CSV_HEAD: Array<[keyof AppendixMapRow, string]> = [
+  ['appendix', 'Appendix'], ['appendixTitle', 'Appendix title'], ['file', 'File'], ['folder', 'Folder'],
+  ['filedUnder', 'Filed under'], ['status', 'Status'], ['appendixCitedIn', 'Answers that cite this appendix'], ['note', 'Note'],
+];
+
+/** CSV with a BOM so Excel opens accents/dashes correctly; cells starting with = + - @ are kept as text. */
+export function appendixMapCsv(rows: AppendixMapRow[]): string {
+  const cell = (v: string) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@]/.test(s)) s = `'${s}`;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [CSV_HEAD.map(([, h]) => cell(h)).join(',')];
+  for (const r of rows) lines.push(CSV_HEAD.map(([k]) => cell(r[k])).join(','));
+  return '﻿' + lines.join('\r\n') + '\r\n';
+}

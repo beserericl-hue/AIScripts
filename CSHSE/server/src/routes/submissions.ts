@@ -26,7 +26,7 @@ import {
   updateProgramLevel
 } from '../controllers/submissionController';
 import { authenticate } from '../middleware/auth';
-import { getLibraryInsights, assignEvidenceToAppendix, setEvidenceSpecs,
+import { getLibraryInsights, getAppendixMap, deleteDuplicateCopies, assignEvidenceToAppendix, setEvidenceSpecs,
   setAppendixParent, compareFolder } from '../controllers/fileLibraryController';
 import { submissionLockout } from '../middleware/submissionLockout';
 import multer from 'multer';
@@ -235,6 +235,8 @@ router.post('/:submissionId/evidence/route-appendix-files', submissionLockout, r
 // Standard, and the local-folder check. Own prefix so the /api evidence
 // router's GET /evidence/:evidenceId never swallows these paths.
 router.get('/:submissionId/evidence-library/insights', getLibraryInsights);
+router.get('/:submissionId/evidence-library/appendix-map.csv', getAppendixMap);
+router.post('/:submissionId/evidence-library/delete-duplicates', submissionLockout, deleteDuplicateCopies);
 router.post('/:submissionId/evidence-library/compare-folder', compareFolder);
 router.post('/:submissionId/evidence-library/:evidenceId/assign-appendix', submissionLockout, assignEvidenceToAppendix);
 router.put('/:submissionId/evidence-library/:evidenceId/specs', submissionLockout, setEvidenceSpecs);

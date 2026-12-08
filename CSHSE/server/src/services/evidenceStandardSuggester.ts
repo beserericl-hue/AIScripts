@@ -320,6 +320,22 @@ export function appendixRoute(
   if (!mapped) {
     const cited = appendixCitationRoute(file, narratives);
     if (cited) return cited;
+    // Cited only in a standard's INTRODUCTION ("Standard 11 … See Appendix X
+    // Faculty Course Matrix") → the whole standard, never "Appendix 10 →
+    // Standard 10" by number.
+    const re = new RegExp(`\\bappendix\\s+(?:${a.label}|${a.appendix})(?![a-z0-9])`, 'i');
+    const intro = narratives.filter((n) => !n.specCode && re.test(n.content || ''));
+    const stds = [...new Set(intro.map((n) => n.standardCode))];
+    if (stds.length === 1) {
+      return {
+        standardCode: stds[0],
+        specCode: undefined,
+        confidence: 0.9,
+        source: 'filename',
+        rationale: `Appendix ${a.label} is cited in the introduction of Standard ${stds[0]}; filed under the whole standard.`,
+        alsoCitedIn: [],
+      };
+    }
   }
   const std = mapped || (a.appendix >= 1 && a.appendix <= 21 ? String(a.appendix) : null);
   if (!std) return null;
