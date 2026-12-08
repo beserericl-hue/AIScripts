@@ -70,6 +70,18 @@ describe('appendixRoute', () => {
     expect(r.specCode).toBeUndefined();
     expect(r.alsoCitedIn).toEqual([]);
   });
+  it('POSITIVE (Kennesaw Appendix X): cited only in Standard 11\'s introduction → the whole Standard 11, not Standard 10 by number', () => {
+    const intro: NarrativeTuple[] = [...N, { standardCode: '11', content: 'Response. See Appendix IX CSHSE Baccalaureate Matrix. See Appendix X Faculty Course Matrix. See Appendix XI HS 2100.' }];
+    const r = appendixRoute({ filename: 'Appendix X Faculty Matrix for Human Services Core Classes.docx' }, intro)!;
+    expect(r).toMatchObject({ standardCode: '11', specCode: undefined, confidence: 0.9 });
+    expect(r.rationale).toMatch(/introduction of Standard 11/);
+  });
+  it('NEGATIVE: "Appendix X" in an introduction never matches Appendix XI, and two introductions citing it is not a decision', () => {
+    const only11: NarrativeTuple[] = [{ standardCode: '11', content: 'See Appendix XI HS 2100.' }];
+    expect(appendixRoute({ filename: 'Appendix X Faculty Matrix.docx' }, only11)).toMatchObject({ standardCode: '10', confidence: 0.8 });
+    const two: NarrativeTuple[] = [{ standardCode: '11', content: 'See Appendix X.' }, { standardCode: '12', content: 'See Appendix X.' }];
+    expect(appendixRoute({ filename: 'Appendix X Faculty Matrix.docx' }, two)!.confidence).toBe(0.8);
+  });
   it('without a mapping in the text, falls back to the numeral with lower confidence', () => {
     const r = appendixRoute({ filename: 'Appendix VII 1 Faculty handbook.pdf' }, [])!;
     expect(r).toMatchObject({ standardCode: '7', confidence: 0.8 });

@@ -32,8 +32,14 @@ const MATRIX_NAME_RE = /(?<![a-z])matri(?:x|ces)(?![a-z])/i;
 /** Mongo-side equivalent of MATRIX_NAME_RE (Mongo's PCRE supports look-behind). */
 export const CURRICULUM_MATRIX_NAME_REGEX = MATRIX_NAME_RE;
 
+/**
+ * A "Faculty Matrix" (who teaches which course — Kennesaw Appendix X) is a
+ * faculty roster, not the retired curriculum matrix: never excluded by name.
+ */
+const NOT_CURRICULUM_MATRIX_NAME_RE = /\bfaculty\b/i;
+
 export function isCurriculumMatrixFileName(name: unknown): boolean {
-  return typeof name === 'string' && MATRIX_NAME_RE.test(name);
+  return typeof name === 'string' && MATRIX_NAME_RE.test(name) && !NOT_CURRICULUM_MATRIX_NAME_RE.test(name);
 }
 
 export function isCurriculumMatrixText(text: unknown): boolean {
@@ -73,7 +79,7 @@ export function notCurriculumMatrixFilter(): Record<string, unknown> {
   return {
     $and: [
       { tags: { $ne: CURRICULUM_MATRIX_EXCLUDED_TAG } },
-      { 'file.originalName': { $not: CURRICULUM_MATRIX_NAME_REGEX } },
+      { $or: [{ 'file.originalName': { $not: CURRICULUM_MATRIX_NAME_REGEX } }, { 'file.originalName': NOT_CURRICULUM_MATRIX_NAME_RE }] },
     ],
   };
 }

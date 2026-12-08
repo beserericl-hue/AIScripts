@@ -541,6 +541,41 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to file by appendix folder'),
   });
 
+  // "Delete N duplicate copies" — every unfiled file that is the same file as
+  // one already filed (soft delete; filed files are never touched).
+  const deleteDuplicatesMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post(`${API_BASE}/submissions/${submissionId}/evidence-library/delete-duplicates`, {});
+      return res.data as { deleted: number };
+    },
+    onSuccess: (d) => {
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setAppendixStatus(`Deleted ${d?.deleted ?? 0} duplicate cop${d?.deleted === 1 ? 'y' : 'ies'} — the filed copy of each stays in the library.`);
+    },
+    onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to delete the duplicate copies'),
+  });
+
+  // "Download file list" — the whole library by appendix, as a spreadsheet.
+  const [listDownloading, setListDownloading] = useState(false);
+  const downloadFileList = async () => {
+    setListDownloading(true);
+    try {
+      const response = await api.get(`${API_BASE}/submissions/${submissionId}/evidence-library/appendix-map.csv`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'text/csv;charset=utf-8' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'file-library-by-appendix.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setUploadError(err.response?.data?.error || 'Failed to download the file list');
+    } finally {
+      setListDownloading(false);
+    }
+  };
+
   // CR-074 — bulk-assign every currently-unassigned file to one target
   // (a Standard/spec or the Introduction), so the PC can clear the whole
   // submit-blocking set in one action.
@@ -1452,7 +1487,9 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // the Review rail moves it under its standard.
   const renderUnassignedAccordion = () => {
     const unassignedFiles = sortByLibraryOrder(Object.values(evidenceByStandard['unassigned'] || {}).flat(), evidenceOrderFields);
-    const byFolder = unassignedFiles.filter((f) => !!insightById.get(f._id)?.appendixSuggestion).length;
+    const byFolder = unassignedFiles.filter((f) => !!insightById.get(f._id)?.appendixSuggestion && !insightById.get(f._id)?.duplicateOf?.standardCode).length;
+    // Unfiled exact copies of a file that IS filed — deleted in one step.
+    const dupCopies = unassignedFiles.filter((f) => !!insightById.get(f._id)?.duplicateOf?.standardCode && !insightById.get(f._id)?.appendixParent).length;
     if (unassignedFiles.length === 0) return null;
     const isExpanded = expandedStandards.has('unassigned');
     // Files the AI recommended a Standard (+ specification) for — "Use Recommended"
@@ -1544,6 +1581,20 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                     {routeByFolderMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookMarked className="w-3.5 h-3.5" />}
                     File by appendix folder ({byFolder})
                   </button>
+                  {dupCopies > 0 && (
+                    <button
+                      onClick={() => {
+                        if (window.confirm(`Delete ${dupCopies} duplicate cop${dupCopies === 1 ? 'y' : 'ies'}?\n\nEach one is the same file (same name and size) as a copy that is already filed — that filed copy stays in the library.`)) deleteDuplicatesMutation.mutate();
+                      }}
+                      disabled={deleteDuplicatesMutation.isPending}
+                      data-testid="delete-duplicate-copies"
+                      title="Each of these files is the same file as a copy already filed under a Standard"
+                      className="flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-1 font-medium text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      {deleteDuplicatesMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
+                      Delete {dupCopies} duplicate cop{dupCopies === 1 ? 'y' : 'ies'}
+                    </button>
+                  )}
                   {appendixStatus && <span className="text-indigo-800" data-testid="route-by-appendix-status">{appendixStatus}</span>}
                   {aiPlaceStatus && <span className="text-gray-600" data-testid="ai-place-status">{aiPlaceStatus}</span>}
                 </div>
@@ -1630,6 +1681,17 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             ({allEvidence.length} file{allEvidence.length !== 1 ? 's' : ''})
           </span>
         </div>
+        <div className="flex items-center gap-2 whitespace-nowrap">
+          <button
+            onClick={() => void downloadFileList()}
+            disabled={listDownloading}
+            data-testid="download-file-list"
+            title="A spreadsheet of every file: its appendix, folder, where it is filed, and which answers cite its appendix — plus any cited appendix with no file"
+            className="flex items-center gap-2 px-3 py-2 text-sm bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            {listDownloading ? <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" /> : <Download className="w-4 h-4 flex-shrink-0" />}
+            Download file list
+          </button>
         {!readOnly && (
           <div className="flex items-center gap-2 whitespace-nowrap">
             <button
@@ -1658,6 +1720,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             </button>
           </div>
         )}
+        </div>
       </div>
 
       {/* Upload Form */}

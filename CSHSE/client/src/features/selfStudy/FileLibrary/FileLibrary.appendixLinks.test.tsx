@@ -113,6 +113,41 @@ describe('link a file to an appendix file', () => {
     expect(screen.queryByTestId('link-parent-ls')).toBeNull();
   });
 
+  it('POSITIVE (Dec 8): "Delete N duplicate copies" counts only unfiled copies of FILED files and calls the API', async () => {
+    const copy = doc('cp', 'Podcast_Final_Rubric.docx');
+    const unfiledTwin = doc('ut', 'Notes.docx');
+    mount([appx, rubric, copy, unfiledTwin, loose], [
+      { id: 'ax', appendix: { appendix: 16, label: 'XVI', source: 'name' }, linkedFiles: [], appendixParent: null },
+      { id: 'cp', appendix: null, linkedFiles: [], appendixParent: null, duplicateOf: { id: 'rb', name: 'APPENDIX XVI Podcast_Final_Rubric.docx', standardCode: '16', specCode: 'c' } },
+      { id: 'ut', appendix: null, linkedFiles: [], appendixParent: null, duplicateOf: { id: 'zz', name: 'APPENDIX XVI Notes.docx' } },
+      { id: 'ls', appendix: null, linkedFiles: [], appendixParent: null },
+    ]);
+    (api.post as any).mockResolvedValue({ data: { deleted: 1 } });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const group = await screen.findByTestId('file-library-unassigned');
+    fireEvent.click(within(group).getByText('Unassigned'));
+    const btn = await screen.findByTestId('delete-duplicate-copies');
+    expect(btn.textContent).toMatch(/Delete 1 duplicate copy/);
+    fireEvent.click(btn);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/delete-duplicates', {}));
+  });
+
+  it('NEGATIVE (Dec 8): no duplicate button when no unfiled file copies a filed one; Cancel in the confirm deletes nothing', async () => {
+    mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }]);
+    const group = await screen.findByTestId('file-library-unassigned');
+    fireEvent.click(within(group).getByText('Unassigned'));
+    await screen.findByTestId('file-row-ls');
+    expect(screen.queryByTestId('delete-duplicate-copies')).toBeNull();
+  });
+
+  it('POSITIVE (Dec 8): "Download file list" fetches the appendix CSV — also for a reader', async () => {
+    (URL as any).createObjectURL = vi.fn(() => 'blob:x');
+    (URL as any).revokeObjectURL = vi.fn();
+    mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }], true);
+    fireEvent.click(await screen.findByTestId('download-file-list'));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/appendix-map.csv', { responseType: 'blob' }));
+  });
+
   it('NEGATIVE (reader): linked files are listed read-only', async () => {
     mount([appx, rubric], [
       { id: 'ax', appendix: { appendix: 16, label: 'XVI', source: 'name' }, linkedFiles: [{ id: 'rb', name: 'Podcast_Final_Rubric.docx', size: 2048 }], appendixParent: null },

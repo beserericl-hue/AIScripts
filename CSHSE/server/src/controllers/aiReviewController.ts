@@ -38,7 +38,7 @@ import { extractFileText, reviewCoverage, xrefPlacement } from '../services/cshs
 import { suggestStandardForFile, NarrativeTuple, titleFromFilename, folderStandardFromPath, appendixFromName, appendixRoute, appendixCitationRoute, appendixCitations } from '../services/evidenceStandardSuggester';
 import { fetchLinkedPagesForEvidence, isLinkListEvidence, evidenceName, LinkedPagesResult, LINKED_PAGE_TAG } from '../services/linkedPageEvidence';
 import { selectCitedEvidence, CitedCandidate } from '../services/citedEvidence';
-import { evidenceAppendix, linkedSpecsOf } from '../services/fileLibraryOrganizer';
+import { evidenceAppendix, linkedSpecsOf, findDuplicates, toLibraryFileLite, LibraryFileLite } from '../services/fileLibraryOrganizer';
 import { indexEvidenceFile, indexEvidenceFiles, indexAllForSubmission } from '../services/evidenceIndexer';
 import { logReviewDecisions, actorFromRequest, describeReviewItems } from '../services/reviewDecisionLog';
 import { AuditLogEntry } from '../models/AuditLogEntry';
@@ -2922,7 +2922,15 @@ export async function routeUnassignedAppendixFiles(submission: any, opts: { ids?
   const out: Array<{ id: string; name: string; std: string; spec?: string; rationale: string }> = [];
   const changedDocs: any[] = [];
   let checked = 0;
+  // An exact copy of a file that is ALREADY filed ("Podcast_Final_Rubric.docx"
+  // = the filed "APPENDIX XVI Podcast_Final_Rubric.docx") is not filed a second
+  // time under a different answer — it is left as a duplicate to delete.
+  const library: any[] = await SupportingEvidence.find({ submissionId: submission._id, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false } })
+    .select('file.originalName file.size file.s3Key file.contentHash standardCode specCode metadata.sourcePath createdAt evidenceType')
+    .lean();
+  const dupOf = findDuplicates(library.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]);
   for (const ev of evs) {
+    if (dupOf.get(String(ev._id))?.standardCode) continue;
     const fileName = fixLatin1Filename(ev.file?.originalName || ev.url?.title || ev.description || '');
     // The appendix may be named by the FOLDER the file was delivered in
     // ("APPENDIX XVI HS 3110 …/week 6 scnarios.docx") — route it exactly like

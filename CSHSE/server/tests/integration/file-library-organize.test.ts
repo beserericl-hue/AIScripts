@@ -347,3 +347,84 @@ describe('7b. a linked file is filed with its appendix', () => {
     expect(await get(filed._id)).toMatchObject({ standardCode: '16', specCode: 'c' });
   });
 });
+
+describe('8. Kennesaw Dec 8: duplicates, file list, faculty matrix', () => {
+  it('POSITIVE: "File by appendix folder" leaves an exact copy of a FILED file alone (no second filing); a new folder file is filed', async () => {
+    const { sub, token, mk } = await setup();
+    await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 33208, standardCode: '13', specCode: 'a' });
+    const copy = await mk('Podcast_Final_Rubric.docx', { size: 33208, metadata: { sourcePath: 'APPENDIX XVI HS 3110/APPENDIX XVI Unit III/Podcast_Final_Rubric.docx' } });
+    const fresh = await mk('Sample Paper Poverty Sim Reflection.docx', { size: 999, metadata: { sourcePath: 'APPENDIX XVI HS 3110/APPENDIX XVI Unit 2/Sample Paper Poverty Sim Reflection.docx' } });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence/route-appendix-files`).set('Authorization', `Bearer ${token}`);
+    expect(r.status).toBe(200);
+    expect((await get(copy._id)).standardCode).toBeFalsy();
+    expect(['11', '13', '16']).toContain((await get(fresh._id)).standardCode);
+  });
+
+  it('POSITIVE: delete-duplicates soft-deletes only unfiled copies of filed files; NEGATIVE: filed files, copies of unfiled files and other sizes stay', async () => {
+    const { sub, token, mk } = await setup();
+    const orig = await mk('APPENDIX XVI Videos.docx', { size: 64239, standardCode: '13', specCode: 'a' });
+    const copy = await mk('Videos.docx', { size: 64239 });
+    const filedCopy = await mk('APPENDIX XVI Movie_Critique_Rubric.docx', { size: 500, standardCode: '12', specCode: 'd' });
+    const filedCopy2 = await mk('Movie_Critique_Rubric.docx', { size: 500, standardCode: '20', specCode: 'c' });
+    const a = await mk('Notes.docx', { size: 70 });
+    const b = await mk('APPENDIX XVI Notes.docx', { size: 70 }); // neither filed
+    const other = await mk('Videos (1).docx', { size: 1 });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/delete-duplicates`).set('Authorization', `Bearer ${token}`);
+    expect(r.status).toBe(200);
+    expect(r.body.deleted).toBe(1);
+    expect((await get(copy._id)).isDeleted).toBe(true);
+    for (const keep of [orig, filedCopy, filedCopy2, a, b, other]) expect((await get(keep._id)).isDeleted).toBe(false);
+  });
+
+  it('NEGATIVE: a reader cannot delete duplicates', async () => {
+    const { sub, inst, mk } = await setup();
+    await mk('APPENDIX XVI Videos.docx', { size: 64239, standardCode: '13', specCode: 'a' });
+    const copy = await mk('Videos.docx', { size: 64239 });
+    const { user: reader } = await createUser({ role: 'reader', institutionId: String(inst._id) });
+    const r = await request(app).post(`/api/submissions/${sub._id}/evidence-library/delete-duplicates`).set('Authorization', `Bearer ${signTokenFor(reader)}`);
+    expect(r.status).toBeGreaterThanOrEqual(403);
+    expect((await get(copy._id)).isDeleted).toBe(false);
+  });
+
+  it('POSITIVE: the file list (CSV) lists every file by appendix with status and citing answers, plus cited appendices with no file', async () => {
+    const { sub, token, mk } = await setup();
+    await mk('APPENDIX XVI Videos.docx', { size: 64239, standardCode: '13', specCode: 'a' });
+    await mk('Videos.docx', { size: 64239 });
+    await mk('week 6 scnarios.docx', { size: 5, metadata: { sourcePath: 'APPENDIX XVI HS 3110/Unit 2/week 6 scnarios.docx' } });
+    await mk('CSHSE Baccalaureate Matrix.xlsx', { size: 9 });
+    await mk('Budget 2026.pdf', { size: 8, standardCode: '9', specCode: 'a' });
+    const j = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv?format=json`).set('Authorization', `Bearer ${token}`);
+    expect(j.status).toBe(200);
+    const rows = j.body.rows as any[];
+    const by = (f: string) => rows.find((r) => r.file === f);
+    expect(by('APPENDIX XVI Videos.docx')).toMatchObject({ appendix: 'Appendix XVI', filedUnder: '13.a', status: 'Filed', appendixCitedIn: '11.a, 13.a, 16.c' });
+    expect(by('Videos.docx').status).toBe('Duplicate copy');
+    expect(by('week 6 scnarios.docx')).toMatchObject({ appendix: 'Appendix XVI', status: 'Not filed yet', folder: 'APPENDIX XVI HS 3110/Unit 2' });
+    expect(by('CSHSE Baccalaureate Matrix.xlsx').status).toMatch(/Not part of the self-study/);
+    expect(by('Budget 2026.pdf')).toMatchObject({ appendix: '', filedUnder: '9.a', status: 'Filed' });
+    // Appendix IV is cited (4.a) but has no file → its own row.
+    expect(rows.find((r) => r.appendix === 'Appendix IV')).toMatchObject({ file: '', status: 'No file in the library' });
+    // Appendix order, files without an appendix last.
+    expect(rows.findIndex((r) => r.appendix === 'Appendix IV')).toBeLessThan(rows.findIndex((r) => r.appendix === 'Appendix XVI'));
+    expect(rows[rows.length - 1].appendix).toBe('');
+    const csv = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv`).set('Authorization', `Bearer ${token}`);
+    expect(csv.status).toBe(200);
+    expect(csv.headers['content-type']).toMatch(/text\/csv/);
+    expect(csv.text.split('\r\n')[0]).toBe('﻿Appendix,Appendix title,File,Folder,Filed under,Status,Answers that cite this appendix,Note');
+  });
+
+  it('NEGATIVE: the file list is not available for another institution\'s self-study', async () => {
+    const { sub } = await setup();
+    const other = await setup();
+    const r = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv`).set('Authorization', `Bearer ${other.token}`);
+    expect([403, 404]).toContain(r.status);
+  });
+
+  it('POSITIVE: an "Appendix X Faculty Matrix" upload is NOT excluded as a curriculum matrix (the CSHSE matrix still is)', async () => {
+    const { mk } = await setup();
+    const f = await mk('Appendix X Faculty Matrix for Human Services Core Classes.docx', { size: 3 });
+    expect((await get(f._id)).tags || []).not.toContain('excluded:curriculum-matrix');
+    const m = await mk('APPENDIX IX CSHSE Baccalaureate Matrix.xlsx', { size: 4 });
+    expect((await get(m._id)).tags).toContain('excluded:curriculum-matrix');
+  });
+});

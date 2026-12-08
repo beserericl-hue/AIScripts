@@ -22,6 +22,8 @@ import { isCurriculumMatrixDocument } from '../services/curriculumMatrixExclusio
 import { appendixCitationRoute, numeralToInt, titleFromFilename } from '../services/evidenceStandardSuggester';
 import {
   appendixCatalog,
+  appendixMapCsv,
+  appendixMapRows,
   compareFolderWithLibrary,
   evidenceAppendix,
   evidenceFileName,
@@ -333,4 +335,58 @@ export async function setAppendixParent(req: AuthedRequest, res: Response): Prom
   }
   await ev.save();
   res.json({ ok: true, evidenceId: String(ev._id), parent: { id: String(parent._id), name: evidenceFileName(parent) } });
+}
+
+/**
+ * GET /api/submissions/:submissionId/evidence-library/appendix-map.csv
+ * The whole library as a spreadsheet, in appendix order: each file's appendix,
+ * folder, where it is filed, status (filed / not filed / duplicate / not part
+ * of the self-study) and the answers that cite its appendix — plus a row for
+ * every cited appendix that has no file (Kennesaw, Monica 2026-12-08).
+ */
+export async function getAppendixMap(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await _loadOwnedSubmission(req as any, res);
+  if (!submission) return;
+  const catalog = appendixCatalog(gatherNarrativeTuples(submission));
+  const evs = await liveLibrary(submission._id);
+  const dups = findDuplicates(evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]);
+  const rows = appendixMapRows(evs, catalog, dups, (ev) => isCurriculumMatrixDocument(ev));
+  if (String(req.query?.format || '') === 'json') {
+    res.json({ ok: true, rows });
+    return;
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="file-library-by-appendix.csv"');
+  res.send(appendixMapCsv(rows));
+}
+
+/**
+ * POST /api/submissions/:submissionId/evidence-library/delete-duplicates
+ * Soft-deletes every NOT-FILED file that is an exact copy (same size + same
+ * name once "APPENDIX <n>" / " - Copy" are stripped) of a file that IS filed.
+ * A filed file, an appendix file with linked files, or a copy whose original
+ * isn't filed is never touched. Deleted files stay recoverable (isDeleted).
+ */
+export async function deleteDuplicateCopies(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await loadForWrite(req, res);
+  if (!submission) return;
+  const evs = await liveLibrary(submission._id);
+  const dups = findDuplicates(evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]);
+  const parents = new Set(evs.map((e: any) => (e?.metadata?.appendixParentId ? String(e.metadata.appendixParentId) : '')).filter(Boolean));
+  const doomed: Array<{ id: string; name: string; duplicateOf: string }> = [];
+  for (const ev of evs) {
+    const id = String(ev._id);
+    const d = dups.get(id);
+    if (!d || !d.standardCode) continue;
+    if (ev.standardCode || ev?.metadata?.appendixParentId || parents.has(id)) continue;
+    doomed.push({ id, name: evidenceFileName(ev), duplicateOf: d.name });
+  }
+  if (doomed.length) {
+    const userId = req.user?.id && mongoose.Types.ObjectId.isValid(req.user.id) ? new mongoose.Types.ObjectId(req.user.id) : undefined;
+    await SupportingEvidence.updateMany(
+      { _id: { $in: doomed.map((d) => new mongoose.Types.ObjectId(d.id)) }, submissionId: submission._id },
+      { $set: { isDeleted: true, deletedAt: new Date(), ...(userId ? { deletedBy: userId } : {}) } }
+    );
+  }
+  res.json({ ok: true, deleted: doomed.length, files: doomed });
 }

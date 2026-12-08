@@ -33,6 +33,13 @@ describe('isCurriculumMatrixDocument', () => {
     expect(isCurriculumMatrixDocument(null)).toBe(false);
   });
 
+  it('NEGATIVE (Kennesaw Appendix X): a "Faculty Matrix" roster is not the curriculum matrix', () => {
+    expect(isCurriculumMatrixFileName('Appendix X Faculty Matrix for Human Services Core Classes.docx')).toBe(false);
+    expect(isCurriculumMatrixDocument({ file: { originalName: 'Faculty matrix 2026.pdf' }, extractedText: 'Current Faculty Matrix for Human Services Core Classes' })).toBe(false);
+    // POSITIVE: the CSHSE matrix itself is still excluded.
+    expect(isCurriculumMatrixFileName('APPENDIX IX CSHSE Baccalaureate Matrix.xlsx')).toBe(true);
+  });
+
   it('filters lists and marks a document in place (tag + un-assign)', () => {
     const list = [{ file: { originalName: 'Matrix.pdf' } }, { file: { originalName: 'Budget.pdf' } }];
     expect(withoutCurriculumMatrixDocuments(list)).toEqual([{ file: { originalName: 'Budget.pdf' } }]);
