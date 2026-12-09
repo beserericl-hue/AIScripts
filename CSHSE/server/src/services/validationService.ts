@@ -23,7 +23,10 @@ import { LINKED_PAGE_TAG } from './linkedPageEvidence';
 // /api/webhooks/*/callback endpoints for validation no longer exist.
 
 /** Rationale written when cshse-ai could not be reached / timed out. */
-export const AI_UNAVAILABLE_RE = /^AI evaluation unavailable/;
+// Not a verdict on the narrative: the AI could not be reached, or its reply was
+// unreadable (Kennesaw 2026-12-08: 10 answers turned yellow on "could not parse
+// model response" — a reply cut off mid-JSON, not missing evidence).
+export const AI_UNAVAILABLE_RE = /^(AI evaluation unavailable|could not parse model response|empty response|evaluation error|evaluation unavailable$)/;
 
 /** How much of a file's text is stored for evaluation (was 6,000 / 20,000). */
 export const STORED_TEXT_CAP = 200_000;
@@ -384,6 +387,12 @@ export class ValidationService {
         rationale = row.rationale || '';
         suggestions = row.improvementSuggestions || [];
         criteriaCoverage = row.criteriaCoverage || [];
+        // An unreadable reply is an AI failure, not "needs improvement": keep the
+        // last real verdict and retry (handled below like an outage).
+        if (AI_UNAVAILABLE_RE.test(rationale.trim())) {
+          console.warn(`[ValidationService] AI reply unusable for ${submissionId} ${standardCode}.${specCode}: ${rationale}`);
+          aiUnavailable = true;
+        }
       }
     } catch (err: any) {
       // Fail-soft — keep submit usable when cshse-ai is unreachable. Log WHY, so

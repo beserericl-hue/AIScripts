@@ -214,6 +214,11 @@ export function fileAppendixItem(name: string, itemTitles: Record<number, string
   const base = raw.replace(/^\s*appendix\s+(?:[ivxlc]+|\d{1,2})(?![a-z0-9])[\s._-]*/i, '');
   const lead = base.match(/^(\d{1,2})(?:[\s._)-]+)(?=\D)/);
   if (lead && itemTitles[Number(lead[1])] !== undefined) return Number(lead[1]);
+  // "APPENDIX IV 9 Alumni Survey.pdf" is item 9 even when no answer names item 9
+  // (then only answers citing the WHOLE appendix show it) — Kennesaw 2026-12-09:
+  // all 39 Appendix IV files showed under every "… IV … 1 Syllabi Links" answer.
+  const numbered = raw !== base ? base.match(/^(\d{1,2})[\s._)-]+\S/) : null; // "APPENDIX IV 10 2026 GPA…" → 10
+  if (numbered && Number(numbered[1]) >= 1 && Number(numbered[1]) <= 60) return Number(numbered[1]);
   const words = [...new Set(itemTokens(base))];
   if (words.length < 2) return null;
   let best: { n: number; hit: number } | null = null;
@@ -243,6 +248,42 @@ export function fileCitedIn(cat: AppendixCatalogEntry | undefined, fileName: str
     const a = cat.answerItems![k];
     return !a || a === 'all' || a.includes(item);
   });
+}
+
+/**
+ * The appendix link a FILED file should carry when it has none yet: its name
+ * or delivered folder names an appendix the self-study cites, so it belongs
+ * to every answer citing that appendix (or its numbered item), like a file the
+ * importer routed. Kennesaw (Monica 2026-12-09): 218 files named
+ * "APPENDIX XI …" / "APPENDIX XVIII …" were filed under one answer only, so
+ * 12.d showed 6 of the 8 appendix folders its answer cites.
+ * null when the file already has a link, isn't filed, its name and folder
+ * disagree ("APPENDIX XII …" inside the APPENDIX XVII folder — ambiguous), or
+ * no answer cites its appendix.
+ */
+export function backfillAppendixRoute(
+  ev: any,
+  byNumber: Map<number, AppendixCatalogEntry>,
+  now: Date = new Date()
+): Record<string, any> | null {
+  if (!ev?.standardCode || ev?.metadata?.appendixRoute?.appendix) return null;
+  const name = evidenceFileName(ev);
+  if (nameFolderMismatch(name, ev?.metadata?.sourcePath)) return null;
+  const ap = appendixFromNameOrPath(name, ev?.metadata?.sourcePath);
+  if (!ap) return null;
+  const cat = byNumber.get(ap.appendix);
+  if (!cat) return null;
+  return {
+    appendix: cat.label,
+    standardCode: String(ev.standardCode),
+    ...(ev.specCode ? { specCode: String(ev.specCode) } : {}),
+    citedIn: fileCitedIn(cat, name) || cat.citedIn,
+    ...(cat.course ? { course: cat.course } : {}),
+    source: ap.source,
+    ...(ap.folder ? { folder: ap.folder } : {}),
+    backfilled: true,
+    at: now,
+  };
 }
 
 function specOrder(a: string, b: string): number {

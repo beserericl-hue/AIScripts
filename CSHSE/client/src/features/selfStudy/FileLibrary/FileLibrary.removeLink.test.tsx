@@ -48,6 +48,8 @@ function mount(evidence: any[], files: any[], readOnly = false, usage: Record<st
 }
 
 const ins = (id: string, filedUnder: string, linkedTo: string[]) => ({ id, appendix: null, linkedFiles: [], appendixParent: null, placements: { filedUnder, linkedTo } });
+// Appendix files sit in their appendix's folder under each answer (Monica 2026-12-09).
+const openFolder = async (key: string, label: string) => fireEvent.click(await screen.findByTestId(`appendix-folder-toggle-${key}-${label}`));
 
 beforeEach(() => {
   for (const f of ['get', 'post', 'put', 'patch', 'delete'] as const) (api as any)[f].mockReset();
@@ -65,7 +67,7 @@ describe('remove a link, not the file', () => {
   it('POSITIVE: "Remove from 11.b" on a linked row calls unlink for 11.b — never DELETE', async () => {
     mount([policy], [ins('pd', '11.a', ['11.b'])]);
     fireEvent.click(await screen.findByText('Standard 11'));
-    fireEvent.click(await screen.findByText(/Appendix XVII/, { selector: 'span' }));
+    await openFolder('11.b', 'XVII');
     const row = await screen.findByTestId('file-link-row-pd');
     fireEvent.click(within(row).getByTestId('unlink-spec-pd'));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/pd/unlink', { spec: '11.b' }));
@@ -73,22 +75,35 @@ describe('remove a link, not the file', () => {
     expect(await screen.findByText(/The file was not deleted/)).toBeTruthy();
   });
 
-  it('POSITIVE: "Remove from other answers" on the filed row keeps the file filed (unlink *others)', async () => {
+  it('POSITIVE: "Remove from other answers" on a filed non-appendix file keeps it filed (unlink *others)', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const linkedBudget = { ...budget, metadata: { linkedSpecs: [{ standardCode: '11', specCode: 'b' }] } };
+    mount([linkedBudget], [ins('bg', '10.b', ['11.b'])]);
+    fireEvent.click(await screen.findByText('Standard 10'));
+    const row = await screen.findByTestId('file-row-bg');
+    expect(within(row).getByTestId('also-filed-bg').textContent).toMatch(/Also shows under 11\.b/);
+    fireEvent.click(within(row).getByTestId('unlink-others-bg'));
+    expect((window.confirm as any).mock.calls[0][0]).toMatch(/The file is NOT deleted/);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/bg/unlink', { spec: '*others' }));
+    expect(api.delete).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE: an appendix file has no "Remove from other answers" — it belongs in every answer citing its appendix', async () => {
     mount([policy], [ins('pd', '11.a', ['11.b'])]);
     fireEvent.click(await screen.findByText('Standard 11'));
+    await openFolder('11.a', 'XVII');
     const row = await screen.findByTestId('file-row-pd');
-    expect(within(row).getByTestId('also-filed-pd').textContent).toMatch(/Also shows under 11\.b/);
-    fireEvent.click(within(row).getByTestId('unlink-others-pd'));
-    expect((window.confirm as any).mock.calls[0][0]).toMatch(/The file is NOT deleted/);
-    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/pd/unlink', { spec: '*others' }));
-    expect(api.delete).not.toHaveBeenCalled();
+    expect(within(row).getByTestId('also-filed-pd').textContent).toMatch(/Also in this appendix’s folder under 11\.b/);
+    expect(within(row).queryByTestId('unlink-others-pd')).toBeNull();
   });
 
   it('NEGATIVE: a reader gets no remove buttons', async () => {
     mount([policy], [ins('pd', '11.a', ['11.b'])], true);
     fireEvent.click(await screen.findByText('Standard 11'));
+    await openFolder('11.a', 'XVII');
+    await openFolder('11.b', 'XVII');
     await screen.findByTestId('file-row-pd');
+    await screen.findByTestId('file-link-row-pd');
     expect(screen.queryByTestId('unlink-others-pd')).toBeNull();
     expect(screen.queryByTestId('unlink-spec-pd')).toBeNull();
   });
@@ -99,6 +114,7 @@ describe('warn before deleting a file used elsewhere', () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     mount([xii], [ins('px', '10.b', ['11.b'])], false, { px: { filedUnder: '10.b', linkedTo: ['11.b'], linkedFiles: [], usedElsewhere: true } });
     fireEvent.click(await screen.findByText('Standard 10'));
+    await openFolder('10.b', 'XII');
     const row = await screen.findByTestId('file-row-px');
     fireEvent.click(within(row).getByTitle('Delete'));
     const dlg = await screen.findByTestId('delete-warning');
@@ -115,6 +131,7 @@ describe('warn before deleting a file used elsewhere', () => {
   it('POSITIVE: "Remove the links only" in the warning unlinks and does not delete', async () => {
     mount([xii], [ins('px', '10.b', ['11.b'])], false, { px: { filedUnder: '10.b', linkedTo: ['11.b'], linkedFiles: [], usedElsewhere: true } });
     fireEvent.click(await screen.findByText('Standard 10'));
+    await openFolder('10.b', 'XII');
     fireEvent.click(within(await screen.findByTestId('file-row-px')).getByTitle('Delete'));
     fireEvent.click(await screen.findByTestId('delete-warning-unlink-others'));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/px/unlink', { spec: '*others' }));
@@ -124,6 +141,7 @@ describe('warn before deleting a file used elsewhere', () => {
   it('NEGATIVE: Cancel in the warning deletes nothing', async () => {
     mount([xii], [ins('px', '10.b', ['11.b'])], false, { px: { filedUnder: '10.b', linkedTo: ['11.b'], linkedFiles: [], usedElsewhere: true } });
     fireEvent.click(await screen.findByText('Standard 10'));
+    await openFolder('10.b', 'XII');
     fireEvent.click(within(await screen.findByTestId('file-row-px')).getByTitle('Delete'));
     fireEvent.click(await screen.findByTestId('delete-warning-cancel'));
     await waitFor(() => expect(screen.queryByTestId('delete-warning')).toBeNull());
@@ -154,6 +172,7 @@ describe('mislabelled appendix copies', () => {
     mount([xii], [{ ...ins('px', '10.b', ['11.b']), nameFolderMismatch: { name: 'XII', folder: 'XVII', folderName: 'APPENDIX XVII HS 3200 Assignments' }, duplicateOf: { id: 'pd', name: 'APPENDIX XVII Policy Debate.docx', standardCode: '11', specCode: 'a' } }],
       false, { px: { filedUnder: '10.b', linkedTo: ['11.b'], linkedFiles: [] } });
     fireEvent.click(await screen.findByText('Standard 10'));
+    await openFolder('10.b', 'XII');
     const row = await screen.findByTestId('file-row-px');
     expect(within(row).getByTestId('name-folder-mismatch-px').textContent).toMatch(/Named Appendix XII, but it is in the “APPENDIX XVII HS 3200 Assignments” folder \(Appendix XVII\)/);
     fireEvent.click(within(row).getByTestId('dup-delete-px'));
@@ -164,6 +183,7 @@ describe('mislabelled appendix copies', () => {
   it('NEGATIVE: a correctly named file shows no mismatch line', async () => {
     mount([policy], [ins('pd', '11.a', ['11.b'])]);
     fireEvent.click(await screen.findByText('Standard 11'));
+    await openFolder('11.a', 'XVII');
     await screen.findByTestId('file-row-pd');
     expect(screen.queryByTestId('name-folder-mismatch-pd')).toBeNull();
   });

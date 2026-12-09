@@ -24,6 +24,7 @@ import {
   appendixCatalog,
   appendixMapCsv,
   appendixMapRows,
+  backfillAppendixRoute,
   compareFolderWithLibrary,
   evidenceAppendix,
   effectiveAppendixLinks,
@@ -90,6 +91,10 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
   // Self-heal links to answers that no longer cite the appendix (readers too:
   // it only removes stale derived links, never a coordinator's choice).
   await pruneStaleAppendixLinks(submission, evs).catch((e) => console.warn('[FileLibrary] prune stale appendix links failed:', e?.message));
+  // Files whose NAME/folder says "APPENDIX XI …" but were filed under one answer
+  // only: link them to every answer citing that appendix (readers too — it
+  // derives links from the self-study's own text, never undoes a removal).
+  await backfillAppendixRoutes(submission, evs, catalog).catch((e) => console.warn('[FileLibrary] appendix link backfill failed:', e?.message));
   const liveCited = new Map(catalog.map((c) => [c.appendix, c]));
   const lites = evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
   const dups = findDuplicates(lites);
@@ -370,6 +375,7 @@ export async function getAppendixMap(req: AuthedRequest, res: Response): Promise
   if (!submission) return;
   const catalog = appendixCatalog(gatherNarrativeTuples(submission));
   const evs = await liveLibrary(submission._id);
+  await backfillAppendixRoutes(submission, evs, catalog).catch((e) => console.warn('[FileLibrary] appendix link backfill failed:', e?.message));
   const dups = findDuplicates(evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]);
   const rows = appendixMapRows(evs, catalog, dups, (ev) => isCurriculumMatrixDocument(ev));
   if (String(req.query?.format || '') === 'json') {
@@ -569,6 +575,36 @@ export async function unlinkEvidenceFromSpec(req: AuthedRequest, res: Response):
   }
   const after: any = await SupportingEvidence.findById(ev._id).select('-file.data -extractedText -metadata.description').lean();
   res.json({ ok: true, removedFrom: spec, ...filePlacements(after, liveCitedInFor(after, live)) });
+}
+
+/**
+ * Store the appendix link of every FILED file whose name or folder names a cited
+ * appendix but that has no link yet (see backfillAppendixRoute). Updates the
+ * passed rows in memory too, so the caller's response reflects it. A file that
+ * already has a link — including one a coordinator trimmed with "Remove from" —
+ * is never touched. Returns the number of files linked.
+ */
+export async function backfillAppendixRoutes(submission: any, evs?: any[], catalog?: AppendixCatalogEntry[]): Promise<number> {
+  const cat = catalog || appendixCatalog(gatherNarrativeTuples(submission));
+  if (!cat.length) return 0;
+  const byNumber = new Map(cat.map((c) => [c.appendix, c]));
+  const files = evs || (await liveLibrary(submission._id));
+  const ops: any[] = [];
+  for (const ev of files) {
+    if (isCurriculumMatrixDocument(ev)) continue;
+    const route = backfillAppendixRoute(ev, byNumber);
+    if (!route) continue;
+    ops.push({
+      updateOne: {
+        // Only while it still has no link (a concurrent Assign to Appendix wins).
+        filter: { _id: ev._id, submissionId: submission._id, 'metadata.appendixRoute.appendix': { $exists: false } },
+        update: { $set: { 'metadata.appendixRoute': route } },
+      },
+    });
+    ev.metadata = { ...(ev.metadata || {}), appendixRoute: route };
+  }
+  if (ops.length) await SupportingEvidence.bulkWrite(ops, { ordered: false });
+  return ops.length;
 }
 
 /**

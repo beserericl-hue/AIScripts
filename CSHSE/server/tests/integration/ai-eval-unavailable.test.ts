@@ -153,3 +153,42 @@ describe('eval-queue worker', () => {
     expect(after.standardsStatus?.['1_a']?.verdict).toBe('pass');
   });
 });
+
+describe('Kennesaw 2026-12-08: an unreadable AI reply is not "needs improvement"', () => {
+  const unparsable = (req: any) => ({
+    perSpec: [{ standardCode: req.specs[0].standardCode, specCode: req.specs[0].specCode, verdict: 'needs_improvement',
+      rationale: 'could not parse model response', criteriaCoverage: [], improvementSuggestions: [], sourcesUsed: {} }],
+    links: [],
+  });
+
+  it('POSITIVE: 20.a passed yesterday; today the reply is unreadable → it stays green (pass), the yellow record from before is cleared, and it is retried', async () => {
+    const sub: any = await makeSub(['1.a']);
+    const svc = new ValidationService();
+    vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementationOnce(async (req: any) => verdict('pass', req) as any);
+    await svc.validateSection({ submissionId: String(sub._id), standardCode: '1', specCode: 'a' });
+    // The record the Dec 8 run left on top.
+    await ValidationResult.create({ submissionId: sub._id, standardCode: '1', specCode: 'a', validationType: 'manual_save',
+      validatedAt: new Date(Date.now() + 1000), attemptNumber: 2,
+      result: { status: 'fail', verdict: 'needs_improvement', feedback: 'could not parse model response', rationale: 'could not parse model response', missingElements: [], suggestions: [] } } as any);
+    vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementation(async (req: any) => unparsable(req) as any);
+    // Shared test DB: make sure the worker's next tick picks THIS submission.
+    await Submission.updateMany({ _id: { $ne: sub._id }, aiEvalQueue: { $exists: true } }, { $unset: { aiEvalQueue: 1 } });
+    await processEvalQueueTick();
+    const latest: any = await ValidationResult.findOne({ submissionId: sub._id, standardCode: '1', specCode: 'a' }).sort({ validatedAt: -1 }).lean();
+    expect(latest.result.verdict).toBe('pass');
+    const after: any = await Submission.findById(sub._id).lean();
+    expect(after.standardsStatus['1_a'].verdict).toBe('pass');
+    expect(after.aiEvalQueue).toEqual(['1.a']);
+  });
+
+  it('NEGATIVE: a real "needs improvement" whose text merely mentions parsing is kept as a verdict', async () => {
+    const sub: any = await makeSub();
+    vi.spyOn(cshseAiClient, 'evaluateSection').mockImplementation(async (req: any) => ({
+      perSpec: [{ standardCode: '1', specCode: 'b', verdict: 'needs_improvement', rationale: 'The narrative does not describe how students parse data; could not parse model response is not relevant.', criteriaCoverage: [], improvementSuggestions: [], sourcesUsed: {} }],
+      links: [],
+    }) as any);
+    const out = await new ValidationService().validateSection({ submissionId: String(sub._id), standardCode: '1', specCode: 'b' });
+    expect(out.aiUnavailable).toBeUndefined();
+    expect(out.result.verdict).toBe('needs_improvement');
+  });
+});

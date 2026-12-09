@@ -26,6 +26,7 @@ import {
   Sparkles,
   Copy,
   BookMarked,
+  Folder,
 } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
@@ -348,6 +349,14 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
 
   // Files filed elsewhere but LINKED to a spec: chosen as an extra spec in
   // "Assign to Standard", or filed under an appendix the spec's answer cites.
+  // The appendix NUMBER a file belongs to (its name / folder / "Assign to
+  // Appendix", as the server reads it), else the appendix it was routed to.
+  const appendixNumOf = (item: Evidence): number | null => {
+    const ins = insightById.get(item._id)?.appendix;
+    if (ins?.appendix) return ins.appendix;
+    const r = item.metadata?.appendixRoute?.appendix;
+    return r ? appendixOfName(`Appendix ${r}`)?.n ?? null : null;
+  };
   const linkedBySpec = useMemo(() => {
     const out: Record<string, { extra: Evidence[]; byAppendix: Record<string, Evidence[]> }> = {};
     if (assignmentFilter === 'unassigned') return out;
@@ -356,25 +365,25 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
       if (!item.standardCode || isExcludedFromSelfStudy(item)) continue;
       const own = `${item.standardCode}.${item.specCode || 'general'}`;
       const seen = new Set<string>([own]);
-      // The server's live list (drops answers that no longer cite the appendix
-      // and links the coordinator removed); the stored list until it loads.
-      const live = insightById.get(item._id)?.placements;
-      const allowed = live ? new Set(live.linkedTo.map(placeToSectionKey)) : null;
-      if (allowed) for (const k of seen) allowed.delete(k);
-      for (const ls of item.metadata?.linkedSpecs || []) {
-        const k = `${ls.standardCode}.${ls.specCode || 'general'}`;
-        if (seen.has(k) || (allowed && !allowed.has(k))) continue;
+      const apNum = appendixNumOf(item);
+      // A file of an appendix goes in that appendix's folder wherever it shows;
+      // any other file is listed on its own.
+      const put = (k: string) => {
+        if (seen.has(k)) return;
         seen.add(k);
-        slot(k).extra.push(item);
-      }
-      const ap = item.metadata?.appendixRoute;
-      if (ap?.appendix) {
-        for (const c of ap.citedIn || []) {
-          if (seen.has(c) || (allowed && !allowed.has(c))) continue;
-          seen.add(c);
-          const s = slot(c);
-          (s.byAppendix[ap.appendix] ||= []).push(item);
-        }
+        const s = slot(k);
+        if (apNum) (s.byAppendix[String(apNum)] ||= []).push(item);
+        else s.extra.push(item);
+      };
+      // The server's live list (extra Standards + the answers that cite its
+      // appendix now, minus links the coordinator removed); the stored lists
+      // until it loads.
+      const live = insightById.get(item._id)?.placements;
+      if (live) {
+        for (const k of live.linkedTo) put(placeToSectionKey(k));
+      } else {
+        for (const ls of item.metadata?.linkedSpecs || []) put(`${ls.standardCode}.${ls.specCode || 'general'}`);
+        for (const c of item.metadata?.appendixRoute?.citedIn || []) put(placeToSectionKey(c));
       }
     }
     for (const v of Object.values(out)) {
@@ -896,7 +905,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   );
   const evidenceById = useMemo(() => new Map(allEvidence.map((e) => [e._id, e])), [allEvidence]);
 
-  const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string; place?: string } = {}) => {
+  const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string; place?: string; inFolder?: boolean } = {}) => {
     const title =
       item.evidenceType === 'url'
         ? item.url?.title || 'Untitled Link'
@@ -1001,7 +1010,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 )}
               </p>
             )}
-            {!linkedHere && item.standardCode && route?.appendix && (
+            {!linkedHere && !opts.inFolder && item.standardCode && route?.appendix && (
               <p className="mt-0.5 text-[11px] text-indigo-800" data-testid={`appendix-chip-${item._id}`}>
                 <BookMarked className="w-3 h-3 inline-block mr-1 -mt-0.5" />
                 Appendix {route.appendix}{route.course ? ` (${route.course})` : ''}
@@ -1067,10 +1076,10 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             {!linkedHere && item.standardCode && elsewhere.length > 0 && (
               <p className="mt-0.5 text-[11px] text-sky-800 whitespace-normal" data-testid={`also-filed-${item._id}`}>
                 <span title={elsewhere.map(placeLabel).join(', ')}>
-                  Also shows under {elsewhere.slice(0, 6).map(placeLabel).join(', ')}
+                  {appendixNumOf(item) ? `Also in this appendix’s folder under ` : 'Also shows under '}{elsewhere.slice(0, 6).map(placeLabel).join(', ')}
                   {elsewhere.length > 6 && ` and ${elsewhere.length - 6} more`}
                 </span>
-                {!readOnly && (
+                {!readOnly && !appendixNumOf(item) && (
                   <button
                     onClick={() => {
                       if (window.confirm(`Remove "${title}" from ${elsewhere.length > 12 ? `${elsewhere.length} other answers` : elsewhere.map(placeLabel).join(', ')}?\n\nThe file is NOT deleted. It stays in the library, filed under ${specLabel(item.standardCode, item.specCode)} only.`)) {
@@ -1454,11 +1463,56 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   ) => {
     const items = evidenceByStandard[standardCode]?.[spec.code] || [];
     const key = `${standardCode}.${spec.code}`;
+    const place = sectionToPlaceKey(key);
     const linked = linkedBySpec[key];
-    const extra = linked?.extra || [];
-    const apNum = (l: string) => appendixOfName(`Appendix ${l}`)?.n ?? 99;
-    const apGroups = Object.entries(linked?.byAppendix || {}).sort((a, b) => apNum(a[0]) - apNum(b[0]));
-    if (items.length === 0 && extra.length === 0 && apGroups.length === 0) return null;
+    // Kennesaw (Monica 2026-12-09): an answer shows ONE FOLDER per appendix —
+    // every appendix its text cites (even before any file is uploaded), holding
+    // every file of that appendix, whether filed under this answer or another.
+    // Only files that belong to no appendix are listed on their own.
+    type Row = { item: Evidence; here: boolean };
+    const folders = new Map<number, Row[]>();
+    const loose: Row[] = [];
+    const folderOf = (it: Evidence): number | null => {
+      const n = appendixNumOf(it);
+      if (n) return n;
+      // A rubric linked to an appendix FILE sits with that file (shown inside its row).
+      const par = insightById.get(it._id)?.appendixParent;
+      const pev = par ? evidenceById.get(par.id) : undefined;
+      const pn = pev ? appendixNumOf(pev) : par?.appendix ? appendixOfName(`Appendix ${par.appendix}`)?.n : null;
+      if (pn) return pn;
+      // An unnamed copy of an appendix file ("Antwone Fisher … paper.pdf") sits with its original.
+      const d = insightById.get(it._id)?.duplicateOf;
+      return d ? insightById.get(d.id)?.appendix?.appendix ?? null : null;
+    };
+    const add = (n: number, r: Row) => { const l = folders.get(n) || []; l.push(r); folders.set(n, l); };
+    for (const it of items) { const n = folderOf(it); if (n) add(n, { item: it, here: true }); else loose.push({ item: it, here: true }); }
+    for (const it of linked?.extra || []) { const n = folderOf(it); if (n) add(n, { item: it, here: false }); else loose.push({ item: it, here: false }); }
+    for (const [n, list] of Object.entries(linked?.byAppendix || {})) for (const it of list) add(Number(n), { item: it, here: false });
+    const cited = assignmentFilter === 'unassigned' ? [] : appendices.filter((a) => a.citedIn.includes(place));
+    for (const a of cited) if (!folders.has(a.appendix)) folders.set(a.appendix, []);
+    // One row per stored file (the same file filed under several answers is
+    // one file); the copy filed HERE wins. A file linked to an appendix FILE
+    // shows inside that file's row.
+    const tidy = (rows: Row[]): Row[] => {
+      const byObj = new Map<string, Row>();
+      for (const r of rows) {
+        const k = r.item.file?.s3Key || r.item._id;
+        const cur = byObj.get(k);
+        if (!cur || (r.here && !cur.here)) byObj.set(k, r);
+      }
+      const kept = [...byObj.values()];
+      const ids = new Set(kept.map((r) => r.item._id));
+      const out = kept.filter((r) => { const pid = insightById.get(r.item._id)?.appendixParent?.id; return !pid || !ids.has(pid); });
+      const order = sortByLibraryOrder(out.map((r) => r.item), evidenceOrderFields);
+      const pos = new Map(order.map((it, i) => [it._id, i]));
+      return out.sort((a, b) => (pos.get(a.item._id) ?? 0) - (pos.get(b.item._id) ?? 0));
+    };
+    const folderList = [...folders.entries()].sort((a, b) => a[0] - b[0]).map(([n, rows]) => [n, tidy(rows)] as const);
+    const looseRows = tidy(loose);
+    const fileCount = new Set([...folderList.flatMap(([, rows]) => rows), ...looseRows].map((r) => r.item.file?.s3Key || r.item._id)).size;
+    if (folderList.length === 0 && looseRows.length === 0) return null;
+    const renderRow = (r: Row, linkKey: string) =>
+      r.here ? renderEvidenceItem(r.item, { inFolder: true }) : renderEvidenceItem(r.item, { linkedHere: true, linkKey, place });
 
     return (
       <div key={spec.code} id={`file-spec-${standardCode}-${spec.code}`} className="mb-3 scroll-mt-4">
@@ -1467,38 +1521,54 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             {spec.code === 'general' ? `Standard ${standardCode}` : `${standardCode}.${spec.code}`}
           </span>
           <span className="text-gray-500">{spec.title}</span>
-          <span className="text-xs text-gray-400 ml-auto">
-            {items.length + extra.length} file{items.length + extra.length !== 1 ? 's' : ''}
+          <span className="text-xs text-gray-400 ml-auto" data-testid={`spec-count-${key}`}>
+            {folderList.length > 0 && `${folderList.length} appendix folder${folderList.length !== 1 ? 's' : ''} · `}
+            {fileCount} file{fileCount !== 1 ? 's' : ''}
           </span>
         </div>
         <div className="ml-2 border-l-2 border-gray-100 pl-2 mt-1">
-          {items
-            .filter((it) => {
-              const pid = insightById.get(it._id)?.appendixParent?.id;
-              return !pid || !items.some((p) => p._id === pid);
-            })
-            .map((it) => renderEvidenceItem(it))}
-          {extra.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: key, place: sectionToPlaceKey(key) }))}
-          {apGroups.map(([label, files]) => {
-            const gk = `link:${key}:${label}`;
+          {folderList.map(([n, rows]) => {
+            const gk = `link:${key}:${n}`;
             const open = expandedStandards.has(gk);
-            const entry = appendices.find((a) => a.label === label);
+            const entry = appendices.find((a) => a.appendix === n);
+            const label = entry?.label || rows.map((r) => insightById.get(r.item._id)?.appendix?.label || (r.item.metadata?.appendixRoute?.appendix ? String(r.item.metadata.appendixRoute.appendix).toUpperCase() : '')).find(Boolean) || String(n);
+            const isCited = cited.some((a) => a.appendix === n);
             return (
-              <div key={gk} data-testid={`appendix-link-group-${key}-${label}`}>
+              <div key={gk} data-testid={`appendix-folder-${key}-${label}`}>
                 <button
                   onClick={() => toggleStandard(gk)}
+                  data-testid={`appendix-folder-toggle-${key}-${label}`}
                   className="w-full flex items-center gap-2 py-1.5 px-3 text-left text-xs text-indigo-800 hover:bg-indigo-50 rounded"
-                  title={`This answer cites Appendix ${label}; its files are filed under another answer and linked here`}
+                  title={isCited ? `This answer cites Appendix ${label} — every file of that appendix` : `Files of Appendix ${label} filed under this answer (its text does not cite Appendix ${label})`}
                 >
                   {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  <BookMarked className="w-3.5 h-3.5" />
+                  {open ? <FolderOpen className="w-3.5 h-3.5" /> : <Folder className="w-3.5 h-3.5" />}
                   <span className="font-medium">{entry?.title || `Appendix ${label}`}</span>
-                  <span className="text-indigo-600/80">— {files.length} linked file{files.length === 1 ? '' : 's'} (this answer cites it)</span>
+                  {rows.length > 0 ? (
+                    <span className="text-indigo-600/80">— {rows.length} file{rows.length === 1 ? '' : 's'}</span>
+                  ) : (
+                    <span className="text-amber-700 font-medium" data-testid={`appendix-folder-empty-${key}-${label}`}>— cited, but no file in the library yet</span>
+                  )}
+                  {!isCited && <span className="text-gray-500">(not cited in this answer’s text)</span>}
                 </button>
-                {open && <div className="ml-4">{files.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: gk, place: sectionToPlaceKey(key) }))}</div>}
+                {open && (
+                  <div className="ml-4 border-l-2 border-indigo-100 pl-2">
+                    {rows.length === 0 ? (
+                      <p className="py-1.5 px-3 text-xs text-amber-800">
+                        The answer cites Appendix {label}, but no file of Appendix {label} is in the library. Upload it with a name that starts with “APPENDIX {label}”.
+                      </p>
+                    ) : rows.map((r) => renderRow(r, gk))}
+                  </div>
+                )}
               </div>
             );
           })}
+          {looseRows.length > 0 && folderList.length > 0 && (
+            <p className="mt-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500" data-testid={`loose-heading-${key}`}>
+              Other files (not part of an appendix)
+            </p>
+          )}
+          {looseRows.map((r) => renderRow(r, key))}
         </div>
       </div>
     );

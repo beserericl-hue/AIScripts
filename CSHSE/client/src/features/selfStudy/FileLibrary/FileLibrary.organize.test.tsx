@@ -160,16 +160,34 @@ describe('4. duplicates', () => {
   });
 });
 
-describe('1/2. appendix links under every citing spec', () => {
-  it('an appendix file filed under 16.c appears as a linked group under 11.a (positive) but not under 4.a (negative)', async () => {
+describe('1/2. appendix folders under every citing spec (Monica 2026-12-09)', () => {
+  it('POSITIVE: an appendix file filed under 16.c is in the Appendix XVI folder of 11.a AND of 16.c (where it is filed) — never loose', async () => {
     mount([filed]);
     fireEvent.click(await screen.findByText('Standard 11'));
-    const group = await screen.findByTestId('appendix-link-group-11.a-XVI');
-    expect(group.textContent).toMatch(/Appendix XVI — HS 3110 Human Services Delivery\s*— 1 linked file/);
+    const group = await screen.findByTestId('appendix-folder-11.a-XVI');
+    expect(group.textContent).toMatch(/Appendix XVI — HS 3110 Human Services Delivery\s*— 1 file/);
     fireEvent.click(within(group).getByRole('button'));
     expect(await screen.findByTestId('file-link-row-f1')).toBeTruthy();
-    fireEvent.click(screen.getByText('Standard 4'));
-    expect(screen.queryByTestId('appendix-link-group-4.a-XVI')).toBeNull();
+    fireEvent.click(screen.getByText('Standard 16'));
+    expect(screen.queryByTestId('file-row-f1')).toBeNull(); // inside the closed folder, not loose
+    fireEvent.click(await screen.findByTestId('appendix-folder-toggle-16.c-XVI'));
+    expect(await screen.findByTestId('file-row-f1')).toBeTruthy();
+  });
+
+  it('POSITIVE: an answer citing the appendix shows the folder with its file, not an empty folder (13.a)', async () => {
+    mount([filed]);
+    fireEvent.click(await screen.findByText('Standard 13'));
+    expect((await screen.findByTestId('appendix-folder-13.a-XVI')).textContent).toMatch(/— 1 file/);
+    expect(screen.queryByTestId('appendix-folder-empty-13.a-XVI')).toBeNull();
+    expect(screen.queryByTestId('appendix-folder-13.b-XVI')).toBeNull();
+  });
+
+  it('NEGATIVE: an answer that does not cite the appendix has no folder for it (4.a has no XVI folder)', async () => {
+    mount([filed]);
+    fireEvent.click(await screen.findByText('Standard 4'));
+    await screen.findByTestId('appendix-folder-4.a-IV');
+    expect(screen.queryByTestId('appendix-folder-4.a-XVI')).toBeNull();
+    expect(screen.getByTestId('appendix-folder-empty-4.a-IV').textContent).toMatch(/cited, but no file in the library yet/);
   });
 });
 

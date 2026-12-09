@@ -40,7 +40,10 @@ _HAIKU_MODEL = "claude-haiku-4-5"
 # context window (~200k tokens ≈ 800k chars); real narratives are sent whole.
 _NARRATIVE_CHARS = 500_000
 _MAX_INPUT_CHARS = 600_000
-_MAX_TOKENS_OUT = 1500  # headroom so an evidence-rich reply isn't truncated mid-JSON
+# A reply listing every criterion of an evidence-rich answer runs past 1,500
+# tokens and was cut mid-JSON → "could not parse model response" on all three
+# tries (Kennesaw 20.a/20.b/19.b… 2026-12-08, once full appendices were read).
+_MAX_TOKENS_OUT = 4000
 
 _VALID_VERDICTS = {"pass", "needs_improvement", "fail"}
 
