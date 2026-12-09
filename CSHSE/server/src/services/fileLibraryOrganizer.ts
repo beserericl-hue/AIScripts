@@ -160,6 +160,89 @@ export interface AppendixCatalogEntry {
   course?: string;
   /** "11.a", "13.a", … (numeric standard order). */
   citedIn: string[];
+  /** Numbered items the answers list after the appendix ("1 Syllabi Links", "11 2026 Transfer Data"). */
+  itemTitles?: Record<number, string>;
+  /** Per citing answer: the item numbers it names, or 'all' when it cites the appendix without items. */
+  answerItems?: Record<string, number[] | 'all'>;
+}
+
+// Where an appendix's item list ends: the next "See", another appendix, a "4.a.2" heading.
+const ITEM_LIST_STOP = /\bsee\b|\bappendix\b|\b\d{1,2}\.[a-z]\.\d/i;
+// A number after these words is part of a name ("Standard 4", "Week 3"), not an item number.
+const NOT_ITEM_BEFORE = /\b(?:standard|standards|hs|course|week|module|chapter|unit|part|section|page|level|grade|step|phase|version|no|number|of|and|or|to)\s*$/i;
+
+/**
+ * The numbered items a citation lists right after "Appendix IV":
+ *   "See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links See Appendix XI …" → [{1,"Syllabi Links"}]
+ *   "… Appendix IV Program Evaluation , 11 2026 Transfer Data Transfer RetGrad For …" → [{11,"2026 Transfer Data …"}]
+ * Item numbers must increase; an empty list means the whole appendix is cited.
+ */
+export function citedAppendixItems(after: string): Array<{ n: number; title: string }> {
+  let w = after.slice(0, 600);
+  const stop = w.search(ITEM_LIST_STOP);
+  if (stop >= 0) w = w.slice(0, stop);
+  const starts: Array<{ n: number; at: number; end: number }> = [];
+  let prev = 0;
+  for (const m of w.matchAll(/(^|[\s,;:(])(\d{1,2})\s+(?=[A-Za-z0-9])/g)) {
+    const n = Number(m[2]);
+    const at = (m.index || 0) + m[1].length;
+    if (n <= prev || n > 60) continue;
+    if (NOT_ITEM_BEFORE.test(w.slice(0, at))) continue;
+    starts.push({ n, at, end: at + m[2].length });
+    prev = n;
+  }
+  return starts.map((s, i) => ({
+    n: s.n,
+    title: w.slice(s.end, i + 1 < starts.length ? starts[i + 1].at : undefined).replace(/\s+/g, ' ').trim(),
+  }));
+}
+
+const ITEM_STOPWORDS = new Set(['the', 'and', 'for', 'of', 'a', 'an', 'to', 'in', 'appendix', 'copy', 'final', 'docx', 'pdf', 'xlsx']);
+function itemTokens(s: string): string[] {
+  return String(s || '').toLowerCase().replace(/[_\-.]+/g, ' ').split(/[^a-z0-9]+/).filter((t) => t.length >= 2 && !ITEM_STOPWORDS.has(t));
+}
+
+/**
+ * Which numbered item of its appendix a file is: a leading item number
+ * ("APPENDIX IV 11 Transfer.xlsx", "11_Transfer.xlsx") or a name that matches
+ * one item's title ("2026 TRANSFER DATA.xlsx" ↔ "11 2026 Transfer Data").
+ * null when it can't tell — the file then follows the whole appendix.
+ */
+export function fileAppendixItem(name: string, itemTitles: Record<number, string> | undefined): number | null {
+  if (!itemTitles || !Object.keys(itemTitles).length) return null;
+  const raw = (String(name || '').split(/[\\/]/).pop() || '').replace(/\.[a-z0-9]{1,5}$/i, '');
+  const base = raw.replace(/^\s*appendix\s+(?:[ivxlc]+|\d{1,2})(?![a-z0-9])[\s._-]*/i, '');
+  const lead = base.match(/^(\d{1,2})(?:[\s._)-]+)(?=\D)/);
+  if (lead && itemTitles[Number(lead[1])] !== undefined) return Number(lead[1]);
+  const words = [...new Set(itemTokens(base))];
+  if (words.length < 2) return null;
+  let best: { n: number; hit: number } | null = null;
+  let tie = false;
+  for (const [k, title] of Object.entries(itemTitles)) {
+    const t = new Set(itemTokens(title));
+    const hit = words.filter((w) => t.has(w)).length;
+    if (!best || hit > best.hit) { best = { n: Number(k), hit }; tie = false; }
+    else if (hit === best.hit) tie = true;
+  }
+  if (!best || tie || best.hit < 2 || best.hit / words.length < 0.6) return null;
+  return best.n;
+}
+
+/**
+ * The answers that cite THIS file: when answers name numbered items
+ * ("Appendix IV … 1 Syllabi Links") and the file is one item (11 Transfer
+ * Data), only answers naming item 11 — or citing the whole appendix — count.
+ * Kennesaw (Monica 2026-12-09): Transfer Data showed under every answer that
+ * cited "Appendix IV … 1 Syllabi Links". Unknown item → whole appendix list.
+ */
+export function fileCitedIn(cat: AppendixCatalogEntry | undefined, fileName: string): string[] | undefined {
+  if (!cat) return undefined;
+  const item = fileAppendixItem(fileName, cat.itemTitles);
+  if (item === null || !cat.answerItems) return cat.citedIn;
+  return cat.citedIn.filter((k) => {
+    const a = cat.answerItems![k];
+    return !a || a === 'all' || a.includes(item);
+  });
 }
 
 function specOrder(a: string, b: string): number {
@@ -183,13 +266,50 @@ export function appendixCatalog(narratives: NarrativeTuple[]): AppendixCatalogEn
       labelVotes.set(a, per);
     }
   }
+  // Numbered items each answer names after the appendix.
+  const answerItems = new Map<number, Map<string, Set<number> | 'all'>>();
+  const titleVotes = new Map<number, Map<number, Map<string, number>>>();
+  for (const n of narratives) {
+    if (!n.specCode) continue;
+    const key = `${n.standardCode}.${n.specCode}`;
+    const text = n.content || '';
+    for (const m of text.matchAll(/\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi)) {
+      const a = numeralToInt(m[1]);
+      if (!a || a > 30) continue;
+      const items = citedAppendixItems(text.slice((m.index || 0) + m[0].length));
+      const per = answerItems.get(a) || new Map<string, Set<number> | 'all'>();
+      const cur = per.get(key);
+      if (!items.length) per.set(key, 'all');
+      else if (cur !== 'all') {
+        const s = cur || new Set<number>();
+        for (const it of items) {
+          s.add(it.n);
+          const tv = titleVotes.get(a) || new Map<number, Map<string, number>>();
+          const v = tv.get(it.n) || new Map<string, number>();
+          if (it.title) v.set(it.title, (v.get(it.title) || 0) + 1);
+          tv.set(it.n, v);
+          titleVotes.set(a, tv);
+        }
+        per.set(key, s);
+      }
+      answerItems.set(a, per);
+    }
+  }
   const out: AppendixCatalogEntry[] = [];
   for (const [appendix, list] of cites) {
     const votes = labelVotes.get(appendix);
     const label = votes ? [...votes.entries()].sort((x, y) => y[1] - x[1])[0][0] : String(appendix);
     const course = appendixCourseName(narratives, appendix);
     const citedIn = [...new Set(list.map((c) => `${c.std}.${c.spec}`))].sort(specOrder);
-    out.push({ appendix, label, title: `Appendix ${label}${course ? ` — ${course}` : ''}`, course, citedIn });
+    const entry: AppendixCatalogEntry = { appendix, label, title: `Appendix ${label}${course ? ` — ${course}` : ''}`, course, citedIn };
+    const tv = titleVotes.get(appendix);
+    if (tv && tv.size) {
+      entry.itemTitles = {};
+      for (const [n, v] of tv) entry.itemTitles[n] = [...v.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] || '';
+      entry.answerItems = {};
+      for (const [k, s] of answerItems.get(appendix) || []) entry.answerItems[k] = s === 'all' ? 'all' : [...s].sort((x, y) => x - y);
+    }
+    out.push(entry);
   }
   return out.sort((a, b) => a.appendix - b.appendix);
 }
@@ -475,7 +595,7 @@ export function appendixMapRows(
       folder: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '',
       filedUnder: filed.join(', ') || (parent ? parentFiled : ''),
       status,
-      appendixCitedIn: (cat?.citedIn || []).join(', '),
+      appendixCitedIn: (fileCitedIn(cat, evidenceFileName(ev)) || []).join(', '),
       note: notes.join('; '),
     });
   }

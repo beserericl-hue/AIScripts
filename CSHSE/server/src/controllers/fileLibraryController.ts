@@ -28,6 +28,8 @@ import {
   evidenceAppendix,
   effectiveAppendixLinks,
   evidenceFileName,
+  fileCitedIn,
+  AppendixCatalogEntry,
   filePlacements,
   FilePlacements,
   findDuplicates,
@@ -88,7 +90,7 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
   // Self-heal links to answers that no longer cite the appendix (readers too:
   // it only removes stale derived links, never a coordinator's choice).
   await pruneStaleAppendixLinks(submission, evs).catch((e) => console.warn('[FileLibrary] prune stale appendix links failed:', e?.message));
-  const liveCited = new Map(catalog.map((c) => [c.appendix, c.citedIn]));
+  const liveCited = new Map(catalog.map((c) => [c.appendix, c]));
   const lites = evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
   const dups = findDuplicates(lites);
   const byId = new Map(evs.map((e: any) => [String(e._id), e]));
@@ -411,14 +413,15 @@ export async function deleteDuplicateCopies(req: AuthedRequest, res: Response): 
 
 // ------------------------------------------------ links: where a file is used
 
-/** Live "citing answers" per appendix NUMBER, from the self-study's current text. */
-function liveCitedInByNumber(submission: any): Map<number, string[]> {
-  return new Map(appendixCatalog(gatherNarrativeTuples(submission)).map((c) => [c.appendix, c.citedIn]));
+/** Live catalog entry per appendix NUMBER, from the self-study's current text. */
+function liveCitedInByNumber(submission: any): Map<number, AppendixCatalogEntry> {
+  return new Map(appendixCatalog(gatherNarrativeTuples(submission)).map((c) => [c.appendix, c]));
 }
 
-function liveCitedInFor(ev: any, live: Map<number, string[]>): string[] | undefined {
+/** The answers that cite THIS file now (its numbered item when answers name items). */
+function liveCitedInFor(ev: any, live: Map<number, AppendixCatalogEntry>): string[] | undefined {
   const n = ev?.metadata?.appendixRoute?.appendix ? numeralToInt(String(ev.metadata.appendixRoute.appendix)) : null;
-  return n ? live.get(n) : undefined;
+  return n ? fileCitedIn(live.get(n), evidenceFileName(ev)) : undefined;
 }
 
 export interface FileUsage extends FilePlacements {
