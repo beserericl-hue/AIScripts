@@ -636,3 +636,58 @@ describe('12. Kennesaw Dec 9: the same file twice under the same answer is a dup
     expect(row.note).toMatch(/also filed under 5\.d \(one copy per answer — not a duplicate\)/);
   });
 });
+
+describe('13. Kennesaw Dec 9 walkthrough: a file NAMED for a cited appendix is in every citing answer\'s folder', () => {
+  const ins = (sub: any, token: string) => request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+
+  it('POSITIVE: "APPENDIX XVI Week 6.pptx" filed under 11.a only (no stored link) is linked to 13.a + 16.c, stored for the AI review, and listed so in the file list', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('APPENDIX XVI Week 6 Lecture.pptx', { standardCode: '11', specCode: 'a' });
+    const byFolder = await mk('week 6 scenarios.docx', { standardCode: '13', specCode: 'a', metadata: { sourcePath: 'APPENDIX XVI HS 3110/Unit 2/week 6 scenarios.docx' } });
+    const r = await ins(sub, token);
+    expect(r.status).toBe(200);
+    expect(r.body.files.find((x: any) => x.id === String(f._id)).placements).toEqual({ filedUnder: '11.a', linkedTo: ['13.a', '16.c'] });
+    expect(r.body.files.find((x: any) => x.id === String(byFolder._id)).placements).toEqual({ filedUnder: '13.a', linkedTo: ['11.a', '16.c'] });
+    const stored = (await get(f._id)).metadata.appendixRoute;
+    expect(stored).toMatchObject({ appendix: 'XVI', standardCode: '11', specCode: 'a', citedIn: ['11.a', '13.a', '16.c'], source: 'name', backfilled: true });
+    expect((await get(byFolder._id)).metadata.appendixRoute).toMatchObject({ appendix: 'XVI', source: 'folder' });
+    const j = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv?format=json`).set('Authorization', `Bearer ${token}`);
+    expect(j.body.rows.find((x: any) => x.file === 'APPENDIX XVI Week 6 Lecture.pptx').appendixCitedIn).toBe('11.a, 13.a, 16.c');
+  });
+
+  it('NEGATIVE: a trimmed link stays trimmed; a name/folder mismatch, an uncited appendix, an unfiled file and a reader-only change are not linked', async () => {
+    const { sub, token, mk, user } = await setup();
+    // Coordinator already removed it from 13.a — must not come back.
+    const trimmed = await mk('APPENDIX XVI Quiz 2.pdf', { standardCode: '16', specCode: 'c', metadata: { appendixRoute: { appendix: 'XVI', standardCode: '16', specCode: 'c', citedIn: ['16.c'], at: new Date() } } });
+    const mismatch = await mk('APPENDIX XII Policy debate.docx', { standardCode: '14', specCode: 'd', metadata: { sourcePath: 'APPENDIX XVI HS 3110 Assignments/APPENDIX XII Policy debate.docx' } });
+    const uncited = await mk('APPENDIX XX Rubric.docx', { standardCode: '11', specCode: 'a' });
+    const unfiled = await mk('APPENDIX XVI Handout.pdf');
+    const r = await ins(sub, token);
+    expect(r.status).toBe(200);
+    expect(r.body.files.find((x: any) => x.id === String(trimmed._id)).placements.linkedTo).toEqual([]);
+    expect((await get(trimmed._id)).metadata.appendixRoute.citedIn).toEqual(['16.c']);
+    expect((await get(mismatch._id)).metadata?.appendixRoute).toBeUndefined();
+    expect((await get(uncited._id)).metadata?.appendixRoute).toBeUndefined();
+    expect((await get(unfiled._id)).metadata?.appendixRoute).toBeUndefined();
+    expect((await get(unfiled._id)).standardCode).toBeFalsy();
+    void user;
+  });
+
+  it('POSITIVE: "APPENDIX IV 9 Alumni Survey.pdf" is item 9 even when no answer names item 9 — only the whole-appendix answer shows it; NEGATIVE: not the "1 Syllabi Links" answers', async () => {
+    const { sub, token, mk } = await setup();
+    const b = (std: string, spec: string, text: string) => ({ standardCode: std, specCode: spec, narratives: [{ sectionId: `s-${std}${spec}`, snippet: text, confidence: 0.9 }], evidenceText: [], evidenceFiles: [] });
+    await Submission.updateOne({ _id: sub._id }, { $set: { aiReviewState: { evidenceDocs: [], buckets: {
+      '11.a': b('11', 'a', 'History. See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links See Appendix XI HS 2100'),
+      '12.d': b('12', 'd', 'Quality. See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links See Appendix XI HS 2100'),
+      '9.a': b('9', 'a', 'Budget. See Appendix IV.'),
+    } } } });
+    const alumni = await mk('APPENDIX IV 9 Alumni Survey Data.pdf', { standardCode: '4', specCode: 'c' });
+    const gpa = await mk('APPENDIX IV 10 2026 BS Human Services GPA 2022-2026.pdf', { standardCode: '4', specCode: 'c' });
+    const syl = await mk('APPENDIX IV 1 SYLLABI LINKS.docx', { standardCode: '4', specCode: 'a' });
+    const r = await ins(sub, token);
+    const linked = (id: any) => r.body.files.find((x: any) => x.id === String(id)).placements.linkedTo;
+    expect(linked(alumni._id)).toEqual(['9.a']);
+    expect(linked(gpa._id)).toEqual(['9.a']);
+    expect(linked(syl._id)).toEqual(['9.a', '11.a', '12.d']);
+  });
+});

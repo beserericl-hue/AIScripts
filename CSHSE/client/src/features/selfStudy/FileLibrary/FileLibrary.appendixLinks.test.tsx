@@ -44,6 +44,7 @@ describe('link a file to an appendix file', () => {
       { id: 'rb', appendix: null, linkedFiles: [], appendixParent: { id: 'ax', name: 'APPENDIX XVI HS 3110 Course.docx', appendix: 'XVI' } },
     ]);
     fireEvent.click(await screen.findByText('Standard 16'));
+    fireEvent.click(await screen.findByTestId('appendix-folder-toggle-16.c-XVI'));
     const row = await screen.findByTestId('file-row-ax');
     fireEvent.click(within(row).getByTestId('appendix-linked-toggle-ax'));
     const list = within(row).getByTestId('appendix-linked-list-ax');
@@ -181,6 +182,7 @@ describe('link a file to an appendix file', () => {
       { id: 'rb', appendix: null, linkedFiles: [], appendixParent: { id: 'ax', name: 'APPENDIX XVI HS 3110 Course.docx' } },
     ], true);
     fireEvent.click(await screen.findByText('Standard 16'));
+    fireEvent.click(await screen.findByTestId('appendix-folder-toggle-16.c-XVI'));
     const row = await screen.findByTestId('file-row-ax');
     fireEvent.click(within(row).getByTestId('appendix-linked-toggle-ax'));
     expect(within(row).getByTestId('appendix-linked-list-ax').textContent).toMatch(/Podcast_Final_Rubric/);
