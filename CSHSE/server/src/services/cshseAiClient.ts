@@ -40,7 +40,9 @@ function signOutgoing(body: string): { signature: string } {
 // (e.g. the submit path's section evaluation). Overridable per call.
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Per-spec AI evaluation (link visits + model call). */
-export const SECTION_EVALUATE_TIMEOUT_MS = 180_000;
+// Full-appendix prompts take 60-120s per model call; the ai-service caps itself
+// at 250s (incl. retries), so 300s here never cuts off a reply in progress.
+export const SECTION_EVALUATE_TIMEOUT_MS = 300_000;
 
 async function postSigned<T>(
   path: string,
