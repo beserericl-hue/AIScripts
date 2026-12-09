@@ -553,7 +553,8 @@ describe('11. Kennesaw Dec 9: an appendix item (Appendix IV, 11 Transfer Data) s
       '4.c': b('4', 'c', 'For retention of transfer students, please see Appendix IV Program Evaluation , 11 2026 Transfer Data Transfer RetGrad For agency feedback, please see Appendix IV Program Evaluation 12 Student Evaluation of Agency.'),
       '4.a': b('4', 'a', 'See Appendix IV Standard 4 Program Evaluation 2 AOL Plan 3 2024 Assessment of Learning (AOL) Results 4 2025 Assessment of Learning (AOL) Results 4.a.2 Assessment plan'),
       '11.a': b('11', 'a', `History. ${SYL}`),
-      '12.b': b('12', 'b', `Groups. ${SYL}`),
+      // The importer's reminder line repeats the citation without items — must not count as "whole appendix".
+      '12.b': b('12', 'b', `Groups. ${SYL} \n 📎 See Appendix IV Standard 4 Program Evaluation\n(Reminder: import this appendix document as supporting evidence.) \n 📎 See Appendix XI HS 2100`),
       '21.j': b('21', 'j', 'Field program. See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links (HS 3000 & HS 4950) 5 HS Site Supervisor Evaluation Form 13 Learning Contract'),
       '9.a': b('9', 'a', 'Budget. See Appendix IV.'),
     } } } });
@@ -587,5 +588,51 @@ describe('11. Kennesaw Dec 9: an appendix item (Appendix IV, 11 Transfer Data) s
     expect(citedAppendixItems('. Students use the portal.')).toEqual([]);
     expect(fileAppendixItem('Transfer.xlsx', { 11: '2026 Transfer Data' })).toBeNull(); // one word: too weak to tell
     expect(fileAppendixItem('Data Report.xlsx', { 3: 'Data Report One', 4: 'Data Report Two' })).toBeNull(); // tie
+  });
+});
+
+describe('12. Kennesaw Dec 9: the same file twice under the same answer is a duplicate; one copy per answer is not', () => {
+  const del = (sub: any, token: string) => request(app).post(`/api/submissions/${sub._id}/evidence-library/delete-duplicates`).set('Authorization', `Bearer ${token}`).send({});
+  const ins = (sub: any, token: string) => request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+
+  it('POSITIVE: two records of the same stored file under 4.a → one is a duplicate, listed as safe and deleted; separate identical uploads under one answer too', async () => {
+    const { sub, token, mk } = await setup();
+    const a = await mk('APPENDIX IV 1 SYLLABI LINKS.docx', { size: 27264, s3Key: 'obj/syllabi', standardCode: '4', specCode: 'a' });
+    const b = await mk('APPENDIX IV 1 SYLLABI LINKS.docx', { size: 27264, s3Key: 'obj/syllabi', standardCode: '4', specCode: 'a' });
+    const c = await mk('APPENDIX XII blake-mouton-questionnaire.pdf', { size: 500, standardCode: '18', specCode: 'a' });
+    const d = await mk('blake-mouton-questionnaire.pdf', { size: 500, standardCode: '18', specCode: 'a' });
+    const r = await ins(sub, token);
+    const flagged = r.body.files.filter((f: any) => f.duplicateOf).map((f: any) => f.id);
+    expect(flagged.sort()).toEqual([String(b._id), String(d._id)].sort());
+    expect(r.body.safeDuplicateIds.sort()).toEqual([String(b._id), String(d._id)].sort());
+    const out = await del(sub, token);
+    expect(out.body.deleted).toBe(2);
+    expect((await get(a._id)).isDeleted).toBe(false);
+    expect((await get(b._id)).isDeleted).toBe(true);
+    expect((await get(c._id)).isDeleted).toBe(false);
+    expect((await get(d._id)).isDeleted).toBe(true);
+  });
+
+  it('NEGATIVE: one record per answer (same stored file under 5.a and 5.d) is not a duplicate; a copy under ANOTHER answer, or with an extra link, is never bulk-deleted', async () => {
+    const { sub, token, mk } = await setup();
+    const m1 = await mk('APPENDIX V 2 Internship Education Manual.pdf', { size: 900, s3Key: 'obj/manual', standardCode: '5', specCode: 'a' });
+    const m2 = await mk('APPENDIX V 2 Internship Education Manual.pdf', { size: 900, s3Key: 'obj/manual', standardCode: '5', specCode: 'd' });
+    const p1 = await mk('APPENDIX XVI Podcast_Final_Rubric.docx', { size: 700, standardCode: '20', specCode: 'd' });
+    const p2 = await mk('Podcast_Final_Rubric.docx', { size: 700, standardCode: '14', specCode: 'b' });
+    const k1 = await mk('APPENDIX VI MONICA NANDAN.pdf', { size: 300, s3Key: 'obj/cv', standardCode: '6', specCode: 'a' });
+    const k2 = await mk('APPENDIX VI MONICA NANDAN.pdf', { size: 300, s3Key: 'obj/cv', standardCode: '6', specCode: 'a', metadata: { linkedSpecs: [{ standardCode: '7', specCode: 'b' }] } });
+    const r = await ins(sub, token);
+    const dupOf = (id: any) => r.body.files.find((f: any) => f.id === String(id))?.duplicateOf;
+    expect(dupOf(m1._id)).toBeFalsy();
+    expect(dupOf(m2._id)).toBeFalsy();
+    expect(dupOf(p2._id)).toBeTruthy(); // flagged, but it is the only copy under 14.b
+    expect(r.body.safeDuplicateIds).not.toContain(String(p2._id));
+    expect(r.body.safeDuplicateIds).not.toContain(String(k2._id)); // it also shows under 7.b
+    expect((await del(sub, token)).body.deleted).toBe(0);
+    for (const x of [m1, m2, p1, p2, k1, k2]) expect((await get(x._id)).isDeleted).toBe(false);
+    const j = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv?format=json`).set('Authorization', `Bearer ${token}`);
+    const row = j.body.rows.find((x: any) => x.filedUnder === '5.a');
+    expect(row.status).toBe('Filed');
+    expect(row.note).toMatch(/also filed under 5\.d \(one copy per answer — not a duplicate\)/);
   });
 });

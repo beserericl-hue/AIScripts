@@ -276,7 +276,11 @@ export function appendixCatalog(narratives: NarrativeTuple[]): AppendixCatalogEn
     for (const m of text.matchAll(/\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi)) {
       const a = numeralToInt(m[1]);
       if (!a || a > 30) continue;
-      const items = citedAppendixItems(text.slice((m.index || 0) + m[0].length));
+      const after = text.slice((m.index || 0) + m[0].length);
+      // The importer's own "📎 See Appendix IV …\n(Reminder: import this appendix …)" line
+      // repeats a citation without its items — not the coordinator's citation.
+      if (/^[^\n(]{0,160}\n?\s*\(reminder:/i.test(after)) continue;
+      const items = citedAppendixItems(after);
       const per = answerItems.get(a) || new Map<string, Set<number> | 'all'>();
       const cur = per.get(key);
       if (!items.length) per.set(key, 'all');
@@ -404,6 +408,8 @@ export function findDuplicates(files: LibraryFileLite[]): Map<string, DuplicateI
     f.createdAt ? new Date(f.createdAt).getTime() : Number.MAX_SAFE_INTEGER,
   ];
   const out = new Map<string, DuplicateInfo>();
+  const place = (f: LibraryFileLite) => `${f.standardCode || ''}.${f.specCode || ''}`;
+  const info = (k: LibraryFileLite): DuplicateInfo => ({ id: k.id, name: k.name, standardCode: k.standardCode, specCode: k.specCode });
   for (const g of groups.values()) {
     if (g.length < 2) continue;
     const sorted = [...g].sort((a, b) => {
@@ -412,11 +418,20 @@ export function findDuplicates(files: LibraryFileLite[]): Map<string, DuplicateI
       return a.id.localeCompare(b.id);
     });
     const keep = sorted[0];
-    for (const f of sorted.slice(1)) {
-      if (f.s3Key && keep.s3Key && f.s3Key === keep.s3Key) continue;
-      if (out.has(f.id) || out.has(keep.id)) continue;
-      out.set(f.id, { id: keep.id, name: keep.name, standardCode: keep.standardCode, specCode: keep.specCode });
-    }
+    sorted.slice(1).forEach((f, i) => {
+      if (out.has(f.id)) return;
+      if (f.s3Key && keep.s3Key && f.s3Key === keep.s3Key) {
+        // The same stored file with a record per answer is NOT a duplicate (one
+        // record per answer is how a file serves several answers). A second
+        // record under the SAME answer — or an unfiled one — is (Kennesaw:
+        // "APPENDIX IV 1 SYLLABI LINKS.docx" twice under 4.a).
+        const twin = sorted.slice(0, i + 1).find((o) => !out.has(o.id) && o.s3Key === f.s3Key && (place(o) === place(f) || (!f.standardCode && o.standardCode)));
+        if (twin) out.set(f.id, info(twin));
+        return;
+      }
+      if (out.has(keep.id)) return;
+      out.set(f.id, info(keep));
+    });
   }
   return out;
 }
@@ -564,6 +579,8 @@ export function appendixMapRows(
 ): AppendixMapRow[] {
   const byNum = new Map(catalog.map((c) => [c.appendix, c]));
   const byId = new Map(evs.map((e) => [String(e._id), e]));
+  const byObject = new Map<string, any[]>();
+  for (const e of evs) if (e?.file?.s3Key) byObject.set(e.file.s3Key, [...(byObject.get(e.file.s3Key) || []), e]);
   const spec = (s?: string, p?: string) => (s ? `${s}${p ? '.' + p : ''}` : '');
   const rows: Array<AppendixMapRow & { n: number }> = [];
   const seen = new Set<number>();
@@ -585,6 +602,11 @@ export function appendixMapRows(
     const notes: string[] = [];
     if (dup) notes.push(`Same file as "${dup.name}"${dup.standardCode ? ` (filed under ${spec(dup.standardCode, dup.specCode)})` : ''}`);
     if (parent) notes.push(`Linked to "${evidenceFileName(parent)}"${parentFiled ? ` (${parentFiled})` : ''}`);
+    const key = ev?.file?.s3Key;
+    if (!dup && key) {
+      const others = [...new Set((byObject.get(key) || []).filter((o) => String(o._id) !== id && !dups.has(String(o._id))).map((o) => spec(o.standardCode, o.specCode)).filter((k) => k && !filed.includes(k)))];
+      if (others.length) notes.push(`The same file is also filed under ${others.join(', ')} (one copy per answer — not a duplicate)`);
+    }
     if (ev.evidenceType === 'url') notes.push(`Link: ${ev.url?.url || ''}`);
     const path = String(ev?.metadata?.sourcePath || '');
     rows.push({

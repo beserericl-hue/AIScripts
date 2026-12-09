@@ -275,13 +275,16 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     queryFn: async () => {
       try {
         const response = await api.get(`${API_BASE}/submissions/${submissionId}/evidence-library/insights`);
-        return response.data as { appendices?: AppendixEntry[]; files?: FileInsight[] };
+        return response.data as { appendices?: AppendixEntry[]; files?: FileInsight[]; safeDuplicateIds?: string[] };
       } catch {
         return null;
       }
     },
   });
   const appendices: AppendixEntry[] = Array.isArray(insightsData?.appendices) ? insightsData!.appendices! : [];
+  // Exact copies the server can delete without any answer losing the file
+  // (unfiled copies, and second copies under the SAME answer).
+  const safeDuplicateCount = Array.isArray(insightsData?.safeDuplicateIds) ? insightsData!.safeDuplicateIds!.length : 0;
   const insightById = useMemo(() => {
     const m = new Map<string, FileInsight>();
     for (const f of Array.isArray(insightsData?.files) ? insightsData!.files! : []) if (f && f.id) m.set(String(f.id), f);
@@ -612,7 +615,9 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     },
     onSuccess: (d) => {
       queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
-      setAppendixStatus(`Deleted ${d?.deleted ?? 0} duplicate cop${d?.deleted === 1 ? 'y' : 'ies'} — the filed copy of each stays in the library.`);
+      const text = `Deleted ${d?.deleted ?? 0} duplicate cop${d?.deleted === 1 ? 'y' : 'ies'} — the other copy of each stays filed under the same answer.`;
+      setAppendixStatus(text);
+      setLibNotice({ kind: 'ok', text });
     },
     onError: (error: any) => setUploadError(error.response?.data?.error || 'Failed to delete the duplicate copies'),
   });
@@ -1604,7 +1609,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     const unassignedFiles = sortByLibraryOrder(Object.values(evidenceByStandard['unassigned'] || {}).flat(), evidenceOrderFields);
     const byFolder = unassignedFiles.filter((f) => !!insightById.get(f._id)?.appendixSuggestion && !insightById.get(f._id)?.duplicateOf?.standardCode).length;
     // Unfiled exact copies of a file that IS filed — deleted in one step.
-    const dupCopies = unassignedFiles.filter((f) => !!insightById.get(f._id)?.duplicateOf?.standardCode && !insightById.get(f._id)?.appendixParent).length;
+    const dupCopies = safeDuplicateCount;
     if (unassignedFiles.length === 0) return null;
     const isExpanded = expandedStandards.has('unassigned');
     // Files the AI recommended a Standard (+ specification) for — "Use Recommended"
@@ -1699,7 +1704,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   {dupCopies > 0 && (
                     <button
                       onClick={() => {
-                        if (window.confirm(`Delete ${dupCopies} duplicate cop${dupCopies === 1 ? 'y' : 'ies'}?\n\nEach one is the same file (same name and size) as a copy that is already filed — that filed copy stays in the library.`)) deleteDuplicatesMutation.mutate();
+                        if (window.confirm(`Delete ${dupCopies} duplicate cop${dupCopies === 1 ? 'y' : 'ies'}?\n\nEach one is the same file (same name and size) as a copy that is already filed under the same answer — that copy stays, so no answer loses a file.`)) deleteDuplicatesMutation.mutate();
                       }}
                       disabled={deleteDuplicatesMutation.isPending}
                       data-testid="delete-duplicate-copies"
@@ -1807,6 +1812,20 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             {listDownloading ? <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" /> : <Download className="w-4 h-4 flex-shrink-0" />}
             Download file list
           </button>
+          {!readOnly && safeDuplicateCount > 0 && (
+            <button
+              onClick={() => {
+                if (window.confirm(`Delete ${safeDuplicateCount} duplicate cop${safeDuplicateCount === 1 ? 'y' : 'ies'}?\n\nEach one is the same file (same name and size) as another copy filed under the SAME answer, or is not filed at all. That other copy stays, so no answer loses a file.\n\nCopies filed under a different answer are NOT deleted.`)) deleteDuplicatesMutation.mutate();
+              }}
+              disabled={deleteDuplicatesMutation.isPending}
+              data-testid="toolbar-delete-duplicate-copies"
+              title="Remove second copies of the same file under the same answer — every answer keeps its file"
+              className="flex items-center gap-2 px-3 py-2 text-sm bg-rose-50 border border-rose-300 text-rose-800 rounded-lg hover:bg-rose-100 transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              {deleteDuplicatesMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin flex-shrink-0" /> : <Copy className="w-4 h-4 flex-shrink-0" />}
+              Delete {safeDuplicateCount} duplicate cop{safeDuplicateCount === 1 ? 'y' : 'ies'}
+            </button>
+          )}
         {!readOnly && (
           <div className="flex items-center gap-2 whitespace-nowrap">
             <button
