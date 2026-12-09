@@ -543,3 +543,49 @@ describe('10. Kennesaw Dec 9: "APPENDIX XII …" in the APPENDIX XVII folder', (
     expect(nameFolderMismatch('Week 5.pptx', 'APPENDIX XVII HS 3200/Week 5.pptx')).toBeNull();
   });
 });
+
+describe('11. Kennesaw Dec 9: an appendix item (Appendix IV, 11 Transfer Data) shows only under answers that name that item', () => {
+  const b = (std: string, spec: string, text: string) => ({ standardCode: std, specCode: spec, narratives: [{ sectionId: `s-${std}${spec}`, snippet: text, confidence: 0.9 }], evidenceText: [], evidenceFiles: [] });
+  const SYL = 'See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links See Appendix XI HS 2100 Overview of Human Services Course: PowerPoints';
+  async function ksu() {
+    const s = await setup();
+    await Submission.updateOne({ _id: s.sub._id }, { $set: { aiReviewState: { evidenceDocs: [], buckets: {
+      '4.c': b('4', 'c', 'For retention of transfer students, please see Appendix IV Program Evaluation , 11 2026 Transfer Data Transfer RetGrad For agency feedback, please see Appendix IV Program Evaluation 12 Student Evaluation of Agency.'),
+      '4.a': b('4', 'a', 'See Appendix IV Standard 4 Program Evaluation 2 AOL Plan 3 2024 Assessment of Learning (AOL) Results 4 2025 Assessment of Learning (AOL) Results 4.a.2 Assessment plan'),
+      '11.a': b('11', 'a', `History. ${SYL}`),
+      '12.b': b('12', 'b', `Groups. ${SYL}`),
+      '21.j': b('21', 'j', 'Field program. See Appendix IV Standard 4 Program Evaluation 1 Syllabi Links (HS 3000 & HS 4950) 5 HS Site Supervisor Evaluation Form 13 Learning Contract'),
+      '9.a': b('9', 'a', 'Budget. See Appendix IV.'),
+    } } } });
+    return s;
+  }
+  const route = (citedIn: string[]) => ({ appendixRoute: { appendix: 'IV', standardCode: '10', specCode: 'b', citedIn, source: 'assigned', at: new Date() } });
+  const ALL = ['4.a', '4.c', '9.a', '11.a', '12.b', '21.j'];
+
+  it('POSITIVE: "2026 TRANSFER DATA.xlsx" (item 11) shows only under 4.c (+ 9.a, which cites the whole appendix) — insights, stored list and the file-list column', async () => {
+    const { sub, token, mk } = await ksu();
+    const f = await mk('2026 TRANSFER DATA.xlsx', { standardCode: '10', specCode: 'b', metadata: route(ALL) });
+    const ins = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    expect(ins.status).toBe(200);
+    expect(ins.body.files.find((x: any) => x.id === String(f._id)).placements).toEqual({ filedUnder: '10.b', linkedTo: ['4.c', '9.a'] });
+    expect((await get(f._id)).metadata.appendixRoute.citedIn).toEqual(['4.c', '9.a']);
+    const j = await request(app).get(`/api/submissions/${sub._id}/evidence-library/appendix-map.csv?format=json`).set('Authorization', `Bearer ${token}`);
+    expect(j.body.rows.find((r: any) => r.file === '2026 TRANSFER DATA.xlsx').appendixCitedIn).toBe('4.c, 9.a');
+    // A file numbered "APPENDIX IV 1 …" is item 1 → the Syllabi-Links answers, not 4.a/4.c.
+    const syl = await mk('APPENDIX IV 1 Syllabi Links.docx', { standardCode: '11', specCode: 'a', metadata: route(ALL) });
+    const ins2 = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    expect(ins2.body.files.find((x: any) => x.id === String(syl._id)).placements.linkedTo).toEqual(['9.a', '12.b', '21.j']);
+  });
+
+  it('NEGATIVE: a file that is no numbered item keeps every answer citing the appendix; "Standard 4" is not item 4', async () => {
+    const { citedAppendixItems, fileAppendixItem } = await import('../../src/services/fileLibraryOrganizer');
+    const { sub, token, mk } = await ksu();
+    const f = await mk('APPENDIX IV program overview.docx', { standardCode: '10', specCode: 'b', metadata: route(ALL) });
+    await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    expect((await get(f._id)).metadata.appendixRoute.citedIn).toEqual(ALL);
+    expect(citedAppendixItems(' Standard 4 Program Evaluation 1 Syllabi Links See Appendix XI').map((i) => i.n)).toEqual([1]);
+    expect(citedAppendixItems('. Students use the portal.')).toEqual([]);
+    expect(fileAppendixItem('Transfer.xlsx', { 11: '2026 Transfer Data' })).toBeNull(); // one word: too weak to tell
+    expect(fileAppendixItem('Data Report.xlsx', { 3: 'Data Report One', 4: 'Data Report Two' })).toBeNull(); // tie
+  });
+});
