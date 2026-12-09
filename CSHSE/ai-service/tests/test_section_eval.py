@@ -356,3 +356,55 @@ def test_evidence_block_stays_bounded():
     p = _prompt_with(["z" * 60_000 for _ in range(10)])
     assert p.count("z" * 1000) > 0 and len(p) < 600_000
     assert "more evidence items omitted" in p
+
+
+# --- retry time budget (Kennesaw Dec 9: 3 slow retries overran the 180s caller) ---
+
+class _GarbleThenPass:
+    """First reply is unparseable; later ones pass. `clock` advances per call."""
+    def __init__(self, clock, call_seconds):
+        self.calls = 0
+        self.timeouts: list[float] = []
+        self._clock = clock
+        self._call_seconds = call_seconds
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, *, model, max_tokens, messages, timeout=None, **_kw):
+        self.calls += 1
+        self.timeouts.append(timeout)
+        self._clock[0] += self._call_seconds
+        text = "{not json" if self.calls == 1 else json.dumps(
+            {"verdict": "pass", "rationale": "ok", "criteriaCoverage": [], "improvementSuggestions": []})
+        return SimpleNamespace(content=[SimpleNamespace(text=text)])
+
+
+def _run_budget(monkeypatch, call_seconds):
+    import app.section_eval.evaluate as ev
+    clock = [1000.0]
+    monkeypatch.setattr(ev.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ev.time, "sleep", lambda s: None)
+    fake = _GarbleThenPass(clock, call_seconds)
+    out = evaluate_section(
+        institution_id="inst-1", submission_id="sub-1",
+        specs=[{"standardCode": "20", "specCode": "a", "criteria": "Field experience."}],
+        narrative_html="<p>x</p>", supporting_evidence_text=[],
+        anthropic=fake, settings=Settings(anthropic_api_key="test"),
+    )
+    return fake, out["perSpec"][0]
+
+
+def test_slow_unparseable_reply_does_not_retry_past_budget(monkeypatch):
+    # POSITIVE: a 200s first call leaves <90s of the 250s budget -> no retry,
+    # so the caller gets an answer (kept-prior "could not parse") instead of an abort.
+    fake, row = _run_budget(monkeypatch, call_seconds=200)
+    assert fake.calls == 1
+    assert row["rationale"] == "could not parse model response"
+    assert fake.timeouts[0] >= 90
+
+
+def test_fast_unparseable_reply_still_retries(monkeypatch):
+    # NEGATIVE: a quick garbled reply still gets a fresh sample (which passes).
+    fake, row = _run_budget(monkeypatch, call_seconds=20)
+    assert fake.calls == 2
+    assert row["verdict"] == "pass"
+    assert 90 <= fake.timeouts[1] <= 250

@@ -44,6 +44,10 @@ _MAX_INPUT_CHARS = 600_000
 # tokens and was cut mid-JSON → "could not parse model response" on all three
 # tries (Kennesaw 20.a/20.b/19.b… 2026-12-08, once full appendices were read).
 _MAX_TOKENS_OUT = 4000
+# Total wall-clock for one evaluation incl. retries; must stay under the
+# server's SECTION_EVALUATE_TIMEOUT_MS (300s) with headroom.
+_EVAL_BUDGET_S = 250.0
+_MIN_RETRY_S = 90.0
 
 _VALID_VERDICTS = {"pass", "needs_improvement", "fail"}
 
@@ -250,11 +254,20 @@ def _evaluate_one_spec(
     # A fresh sample almost always parses. Transient API errors are retried too.
     raw = ""
     parsed: dict | None = None
+    # Time budget: the server gives up after SECTION_EVALUATE_TIMEOUT_MS (300s).
+    # A full-appendix prompt (~150k tokens) takes 60-120s per call, so a blind
+    # 3x retry overran the caller and the whole answer came back "aborted"
+    # (Kennesaw 19.b/19.d/20.a, Dec 9). Only retry while time remains.
+    _started = time.monotonic()
     for _attempt in range(3):
+        remaining = _EVAL_BUDGET_S - (time.monotonic() - _started)
+        if _attempt > 0 and remaining < _MIN_RETRY_S:
+            break
         try:
             msg = client.messages.create(
                 model=_HAIKU_MODEL,
                 max_tokens=_MAX_TOKENS_OUT,
+                timeout=max(_MIN_RETRY_S, remaining),
                 temperature=0,
                 messages=[{"role": "user", "content": (
                     [*image_blocks(figures), {"type": "text", "text": prompt}] if figures else prompt
