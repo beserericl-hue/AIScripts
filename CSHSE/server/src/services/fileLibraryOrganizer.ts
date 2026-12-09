@@ -54,6 +54,18 @@ export function appendixFromNameOrPath(name: string, sourcePath?: string | null)
 }
 
 /**
+ * A file NAMED for one appendix but delivered in another appendix's folder
+ * ("APPENDIX XII Policy debate.docx" in "APPENDIX XVII HS 3200 Assignments/")
+ * → both numbers; null when they agree or either is missing (Kennesaw 2026-12-09).
+ */
+export function nameFolderMismatch(name: string, sourcePath?: string | null): { name: AppendixRef; folder: AppendixRef } | null {
+  const byName = appendixFromNameOrPath(name || '');
+  const byFolder = appendixFromNameOrPath('', sourcePath);
+  if (!byName || !byFolder || byName.appendix === byFolder.appendix) return null;
+  return { name: byName, folder: byFolder };
+}
+
+/**
  * The appendix of a library row: a coordinator's explicit "Assign to Appendix"
  * wins, then the file name, then the delivered folder, then an earlier
  * automatic appendix routing.
@@ -81,6 +93,43 @@ export function linkedSpecsOf(ev: any): SpecRef[] {
   return raw
     .filter((r: any) => r && r.standardCode)
     .map((r: any) => ({ standardCode: String(r.standardCode), specCode: r.specCode ? String(r.specCode) : undefined }));
+}
+
+/** "11.a", or "11" for the whole standard / "introduction". */
+export function specKey(standardCode: string, specCode?: string | null): string {
+  return specCode ? `${standardCode}.${specCode}` : String(standardCode);
+}
+
+/**
+ * The answers a file's appendix links it to NOW: the stored list (set when it
+ * was filed) minus any answer that no longer cites the appendix. The stored
+ * list goes stale when an answer's text changes — Kennesaw 10.b kept listing
+ * Standard 11's appendices after the misplaced reminders were removed.
+ * `live` undefined (appendix not in the live catalog) keeps the stored list.
+ */
+export function effectiveAppendixLinks(stored: unknown, live: string[] | undefined): string[] {
+  const list = Array.isArray(stored) ? stored.map(String) : [];
+  if (!live) return list;
+  const ok = new Set(live);
+  return list.filter((k) => ok.has(k));
+}
+
+export interface FilePlacements {
+  /** Where the file is filed ("11.a" / "11" / "introduction"), or null. */
+  filedUnder: string | null;
+  /** Every OTHER answer it shows under: extra Standards + its appendix's citing answers. */
+  linkedTo: string[];
+}
+
+/** Where a library file appears — what a delete would remove it from. */
+export function filePlacements(ev: any, liveCitedIn?: string[]): FilePlacements {
+  const filedUnder = ev?.standardCode ? specKey(String(ev.standardCode), ev.specCode) : null;
+  const seen = new Set<string>(filedUnder ? [filedUnder] : []);
+  const linkedTo: string[] = [];
+  const add = (k: string) => { if (!seen.has(k)) { seen.add(k); linkedTo.push(k); } };
+  for (const l of linkedSpecsOf(ev)) add(specKey(l.standardCode, l.specCode));
+  if (filedUnder) for (const k of effectiveAppendixLinks(ev?.metadata?.appendixRoute?.citedIn, liveCitedIn)) add(k);
+  return { filedUnder, linkedTo: linkedTo.sort(specOrder) };
 }
 
 /** Validate + de-duplicate a list of {standardCode, specCode} choices. */
@@ -113,11 +162,11 @@ export interface AppendixCatalogEntry {
   citedIn: string[];
 }
 
-const specOrder = (a: string, b: string): number => {
+function specOrder(a: string, b: string): number {
   const [sa, pa = ''] = a.split('.');
   const [sb, pb = ''] = b.split('.');
   return (Number(sa) || 99) - (Number(sb) || 99) || pa.localeCompare(pb);
-};
+}
 
 /** Every appendix the self-study's answers cite, in appendix order. */
 export function appendixCatalog(narratives: NarrativeTuple[]): AppendixCatalogEntry[] {
@@ -231,6 +280,7 @@ export function findDuplicates(files: LibraryFileLite[]): Map<string, DuplicateI
   const rank = (f: LibraryFileLite) => [
     f.standardCode ? 0 : 1,
     appendixFromName(f.name) ? 0 : 1, // the appendix-prefixed name is the coordinator's filed copy
+    nameFolderMismatch(f.name, f.sourcePath) ? 1 : 0, // "APPENDIX XII …" in the XVII folder is the mislabelled copy
     f.createdAt ? new Date(f.createdAt).getTime() : Number.MAX_SAFE_INTEGER,
   ];
   const out = new Map<string, DuplicateInfo>();

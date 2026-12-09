@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../services/api';
+import { deleteEvidenceGuarded } from '../FileLibrary/deleteGuard';
 import {
   Upload,
   Link,
@@ -111,11 +112,9 @@ export function EvidenceManager({
 
   // Delete evidence mutation
   const deleteMutation = useMutation({
-    mutationFn: async (evidenceId: string) => {
-      await api.delete(
-        `${API_BASE}/submissions/${submissionId}/evidence/${evidenceId}`
-      );
-    },
+    mutationFn: async (v: { id: string; title: string }) =>
+      // A file used in other places is deleted only after a second warning.
+      deleteEvidenceGuarded(API_BASE, submissionId, v.id, v.title),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
       queryClient.invalidateQueries({ queryKey: ['evidence-stats', submissionId] });
@@ -175,8 +174,8 @@ export function EvidenceManager({
         `Delete "${evidence.file?.originalName || evidence.url?.title}"? This cannot be undone.`
       )
     ) {
-      await deleteMutation.mutateAsync(evidence._id);
-      if (selectedEvidence?._id === evidence._id) {
+      const deleted = await deleteMutation.mutateAsync({ id: evidence._id, title: evidence.file?.originalName || evidence.url?.title || 'this file' });
+      if (deleted && selectedEvidence?._id === evidence._id) {
         setSelectedEvidence(null);
       }
     }

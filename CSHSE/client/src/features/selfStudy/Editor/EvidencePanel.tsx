@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../services/api';
+import { deleteEvidenceGuarded } from '../FileLibrary/deleteGuard';
 import {
   Paperclip,
   Link2,
@@ -137,15 +138,14 @@ export function EvidencePanel({
 
   // Delete mutation
   const deleteMutation = useMutation({
-    mutationFn: async (evidenceId: string) => {
-      await api.delete(
-        `${API_BASE}/submissions/${submissionId}/evidence/${evidenceId}`
-      );
-    },
+    mutationFn: async (v: { id: string; title: string }) =>
+      // A file used in other places is deleted only after a second warning.
+      deleteEvidenceGuarded(API_BASE, submissionId, v.id, v.title),
     onSuccess: () => {
       queryClient.invalidateQueries({
         queryKey: ['evidence', submissionId, standardCode, specCode],
       });
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
       setUploadError(null);
     },
     onError: (error: any) => {
@@ -187,7 +187,7 @@ export function EvidencePanel({
 
   const handleDelete = (evidenceId: string, title: string) => {
     if (window.confirm(`Delete evidence "${title}"?`)) {
-      deleteMutation.mutate(evidenceId);
+      deleteMutation.mutate({ id: evidenceId, title });
     }
   };
 
