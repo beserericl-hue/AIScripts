@@ -138,7 +138,8 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
         : null,
     };
   });
-  res.json({ ok: true, appendices: catalog, files });
+  const safeDuplicateIds = safeDuplicateCopies(evs, dups).map((d) => d.id);
+  res.json({ ok: true, appendices: catalog, files, safeDuplicateIds });
 }
 
 export async function assignEvidenceToAppendix(req: AuthedRequest, res: Response): Promise<void> {
@@ -381,26 +382,47 @@ export async function getAppendixMap(req: AuthedRequest, res: Response): Promise
 }
 
 /**
- * POST /api/submissions/:submissionId/evidence-library/delete-duplicates
- * Soft-deletes every NOT-FILED file that is an exact copy (same size + same
- * name once "APPENDIX <n>" / " - Copy" are stripped) of a file that IS filed.
- * A filed file, an appendix file with linked files, or a copy whose original
- * isn't filed is never touched. Deleted files stay recoverable (isDeleted).
+ * Copies "Delete duplicate copies" may remove without any answer losing the
+ * file: an exact copy of a FILED file that is not filed, or is filed under the
+ * SAME answer and shows nowhere its original doesn't.
  */
-export async function deleteDuplicateCopies(req: AuthedRequest, res: Response): Promise<void> {
-  const submission = await loadForWrite(req, res);
-  if (!submission) return;
-  const evs = await liveLibrary(submission._id);
-  const dups = findDuplicates(evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]);
+export function safeDuplicateCopies(evs: any[], dups: Map<string, { id: string; name: string; standardCode?: string }>): Array<{ id: string; name: string; duplicateOf: string }> {
   const parents = new Set(evs.map((e: any) => (e?.metadata?.appendixParentId ? String(e.metadata.appendixParentId) : '')).filter(Boolean));
+  const byIdAll = new Map(evs.map((e: any) => [String(e._id), e]));
   const doomed: Array<{ id: string; name: string; duplicateOf: string }> = [];
   for (const ev of evs) {
     const id = String(ev._id);
     const d = dups.get(id);
     if (!d || !d.standardCode) continue;
-    if (ev.standardCode || ev?.metadata?.appendixParentId || parents.has(id)) continue;
+    if (ev?.metadata?.appendixParentId || parents.has(id)) continue;
+    if (ev.standardCode) {
+      // A FILED copy goes only when its original is filed under the same answer
+      // and the copy shows nowhere the original doesn't — nothing is lost.
+      const orig = byIdAll.get(d.id);
+      if (!orig || specKey(String(ev.standardCode), ev.specCode) !== specKey(String(orig.standardCode || ''), orig.specCode)) continue;
+      const mine = filePlacements(ev).linkedTo;
+      const theirs = new Set([...filePlacements(orig).linkedTo, specKey(String(orig.standardCode), orig.specCode)]);
+      if (mine.some((k) => !theirs.has(k))) continue;
+    }
     doomed.push({ id, name: evidenceFileName(ev), duplicateOf: d.name });
   }
+  return doomed;
+}
+
+/**
+ * POST /api/submissions/:submissionId/evidence-library/delete-duplicates
+ * Soft-deletes every exact copy (same size + same name once "APPENDIX <n>" /
+ * " - Copy" are stripped, or the same stored file) of a FILED file when the
+ * copy is not filed, or is filed under the SAME answer and shows nowhere the
+ * original doesn't. A copy under another answer, an appendix file with linked
+ * files, or a copy whose original isn't filed is never touched. Deleted files
+ * stay recoverable (isDeleted).
+ */
+export async function deleteDuplicateCopies(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await loadForWrite(req, res);
+  if (!submission) return;
+  const evs = await liveLibrary(submission._id);
+  const doomed = safeDuplicateCopies(evs, findDuplicates(evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[]));
   if (doomed.length) {
     const userId = req.user?.id && mongoose.Types.ObjectId.isValid(req.user.id) ? new mongoose.Types.ObjectId(req.user.id) : undefined;
     await SupportingEvidence.updateMany(

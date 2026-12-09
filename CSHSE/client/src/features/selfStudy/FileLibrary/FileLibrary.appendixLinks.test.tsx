@@ -21,9 +21,9 @@ const appx = doc('ax', 'APPENDIX XVI HS 3110 Course.docx', { standardCode: '16',
 const rubric = doc('rb', 'Podcast_Final_Rubric.docx', { standardCode: '16', specCode: 'c' });
 const loose = doc('ls', 'Week 3 handout.pdf');
 
-function mount(evidence: any[], files: any[], readOnly = false) {
+function mount(evidence: any[], files: any[], readOnly = false, safeDuplicateIds?: string[]) {
   (api.get as any).mockImplementation((url: string) => Promise.resolve({
-    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: [], files } : { evidence },
+    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: [], files, safeDuplicateIds } : { evidence },
   }));
   (api.put as any).mockResolvedValue({ data: { ok: true } });
   return render(
@@ -113,7 +113,7 @@ describe('link a file to an appendix file', () => {
     expect(screen.queryByTestId('link-parent-ls')).toBeNull();
   });
 
-  it('POSITIVE (Dec 8): "Delete N duplicate copies" counts only unfiled copies of FILED files and calls the API', async () => {
+  it('POSITIVE (Dec 8/9): "Delete N duplicate copies" counts the copies the server says are safe and calls the API', async () => {
     const copy = doc('cp', 'Podcast_Final_Rubric.docx');
     const unfiledTwin = doc('ut', 'Notes.docx');
     mount([appx, rubric, copy, unfiledTwin, loose], [
@@ -121,7 +121,7 @@ describe('link a file to an appendix file', () => {
       { id: 'cp', appendix: null, linkedFiles: [], appendixParent: null, duplicateOf: { id: 'rb', name: 'APPENDIX XVI Podcast_Final_Rubric.docx', standardCode: '16', specCode: 'c' } },
       { id: 'ut', appendix: null, linkedFiles: [], appendixParent: null, duplicateOf: { id: 'zz', name: 'APPENDIX XVI Notes.docx' } },
       { id: 'ls', appendix: null, linkedFiles: [], appendixParent: null },
-    ]);
+    ], false, ['cp']);
     (api.post as any).mockResolvedValue({ data: { deleted: 1 } });
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const group = await screen.findByTestId('file-library-unassigned');
@@ -138,6 +138,33 @@ describe('link a file to an appendix file', () => {
     fireEvent.click(within(group).getByText('Unassigned'));
     await screen.findByTestId('file-row-ls');
     expect(screen.queryByTestId('delete-duplicate-copies')).toBeNull();
+  });
+
+  it('POSITIVE (Dec 9): the toolbar offers "Delete N duplicate copies" (same answer twice); Cancel deletes nothing, OK calls the API', async () => {
+    mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }], false, ['d1', 'd2']);
+    const btn = await screen.findByTestId('toolbar-delete-duplicate-copies');
+    expect(btn.textContent).toMatch(/Delete 2 duplicate copies/);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(btn);
+    expect(confirm.mock.calls[0][0]).toMatch(/under a different answer are NOT deleted/);
+    expect(api.post).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    (api.post as any).mockResolvedValue({ data: { deleted: 2 } });
+    fireEvent.click(btn);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/api/submissions/s1/evidence-library/delete-duplicates', {}));
+    expect(await screen.findByTestId('library-notice')).toHaveTextContent(/Deleted 2 duplicate copies/);
+  });
+
+  it('NEGATIVE (Dec 9): no toolbar duplicate button when the server lists no safe copies, or for a reader', async () => {
+    mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }], false, []);
+    await screen.findByTestId('download-file-list');
+    expect(screen.queryByTestId('toolbar-delete-duplicate-copies')).toBeNull();
+  });
+
+  it('NEGATIVE (Dec 9): a reader never sees the toolbar duplicate button', async () => {
+    mount([loose], [{ id: 'ls', appendix: null, linkedFiles: [], appendixParent: null }], true, ['d1']);
+    await screen.findByTestId('download-file-list');
+    expect(screen.queryByTestId('toolbar-delete-duplicate-copies')).toBeNull();
   });
 
   it('POSITIVE (Dec 8): "Download file list" fetches the appendix CSV — also for a reader', async () => {
