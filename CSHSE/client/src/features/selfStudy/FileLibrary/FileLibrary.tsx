@@ -19,6 +19,7 @@ import {
   ExternalLink,
   Plus,
   X,
+  AlertTriangle,
   Replace,
   History,
   Eye,
@@ -153,7 +154,21 @@ export interface FileInsight {
   appendixParent?: { id: string; name: string; appendix?: string | null } | null;
   /** Files linked to this appendix file — listed with it. */
   linkedFiles?: Array<{ id: string; name: string; size: number }>;
+  /** Where the file shows NOW: filed under + every other answer ("11.a", "11" = whole standard). */
+  placements?: { filedUnder: string | null; linkedTo: string[] };
+  /** Named for one appendix, delivered in another's folder ("APPENDIX XII …" in "APPENDIX XVII …/"). */
+  nameFolderMismatch?: { name: string; folder: string; folderName: string } | null;
 }
+
+/** Where a delete would remove a file from (GET /evidence-library/:id/usage, or the DELETE 409). */
+export interface FileUsageInfo { filedUnder: string | null; linkedTo: string[]; linkedFiles: string[]; appendixFile?: string | null }
+
+/** "11.a" → "11.a", "11" → "Standard 11", "introduction" → "Introduction". */
+export const placeLabel = (k: string) => (k === 'introduction' ? 'Introduction' : k.includes('.') ? k : `Standard ${k}`);
+/** Server placement key → this screen's spec-section key ("11" → "11.general"). */
+const placeToSectionKey = (k: string) => (k.includes('.') ? k : `${k}.general`);
+/** This screen's spec-section key → server placement key ("11.general" → "11"). */
+const sectionToPlaceKey = (k: string) => k.replace(/\.general$/, '');
 
 const specLabel = (std?: string | null, spec?: string | null) =>
   !std ? '' : std === 'introduction' ? 'Introduction' : spec ? `${std}.${spec}` : `Standard ${std}`;
@@ -338,16 +353,21 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
       if (!item.standardCode || isExcludedFromSelfStudy(item)) continue;
       const own = `${item.standardCode}.${item.specCode || 'general'}`;
       const seen = new Set<string>([own]);
+      // The server's live list (drops answers that no longer cite the appendix
+      // and links the coordinator removed); the stored list until it loads.
+      const live = insightById.get(item._id)?.placements;
+      const allowed = live ? new Set(live.linkedTo.map(placeToSectionKey)) : null;
+      if (allowed) for (const k of seen) allowed.delete(k);
       for (const ls of item.metadata?.linkedSpecs || []) {
         const k = `${ls.standardCode}.${ls.specCode || 'general'}`;
-        if (seen.has(k)) continue;
+        if (seen.has(k) || (allowed && !allowed.has(k))) continue;
         seen.add(k);
         slot(k).extra.push(item);
       }
       const ap = item.metadata?.appendixRoute;
       if (ap?.appendix) {
         for (const c of ap.citedIn || []) {
-          if (seen.has(c)) continue;
+          if (seen.has(c) || (allowed && !allowed.has(c))) continue;
           seen.add(c);
           const s = slot(c);
           (s.byAppendix[ap.appendix] ||= []).push(item);
@@ -359,7 +379,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
       for (const k of Object.keys(v.byAppendix)) v.byAppendix[k] = sortByLibraryOrder(v.byAppendix[k], evidenceOrderFields);
     }
     return out;
-  }, [allEvidence, assignmentFilter]);
+  }, [allEvidence, assignmentFilter, insightById]);
 
   // Deep-link: when a reader opens the library targeting a spec, expand that
   // standard and scroll/flash its files. Runs once the evidence has loaded.
@@ -463,19 +483,61 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     },
   });
 
-  // Delete mutation
+  // A delete that would also take the file away from OTHER answers (or from
+  // files linked to it) opens this warning instead (Kennesaw, 2026-12-09).
+  const [deleteAsk, setDeleteAsk] = useState<{ id: string; title: string; usage: FileUsageInfo } | null>(null);
+  const [deleteAck, setDeleteAck] = useState(false);
+  // Result of a remove-link / delete, shown above the list (any section).
+  const [libNotice, setLibNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  // Delete mutation. `confirmInUse` only after the warning was acknowledged —
+  // without it the server refuses (409 FILE_IN_USE) a file used elsewhere.
   const deleteMutation = useMutation({
-    mutationFn: async (evidenceId: string) => {
+    mutationFn: async (v: string | { id: string; title?: string; confirmInUse?: boolean }) => {
+      const id = typeof v === 'string' ? v : v.id;
+      const confirm = typeof v !== 'string' && v.confirmInUse ? '?confirm=in-use' : '';
       await api.delete(
-        `${API_BASE}/submissions/${submissionId}/evidence/${evidenceId}`
+        `${API_BASE}/submissions/${submissionId}/evidence/${id}${confirm}`
       );
     },
-    onSuccess: () => {
+    onSuccess: (_d, v) => {
       queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setDeleteAsk(null);
+      setDeleteAck(false);
+      if (typeof v !== 'string' && v.title) setLibNotice({ kind: 'ok', text: `Deleted “${v.title}”.` });
     },
-    onError: (error: any) => {
-      setUploadError(error.response?.data?.error || 'Failed to delete evidence');
+    onError: (error: any, v) => {
+      const body = error.response?.data;
+      if (error.response?.status === 409 && body?.code === 'FILE_IN_USE' && body.usage) {
+        const id = typeof v === 'string' ? v : v.id;
+        const ev = allEvidence.find((e) => e._id === id);
+        setDeleteAck(false);
+        setDeleteAsk({ id, title: (typeof v !== 'string' && v.title) || (ev ? prettyFileName(ev) : 'this file'), usage: body.usage });
+        return;
+      }
+      setLibNotice({ kind: 'error', text: body?.error || 'Failed to delete the file' });
     },
+  });
+
+  // Remove a file from ONE answer (or from every answer but where it is filed).
+  // The file itself is never deleted.
+  const unlinkMutation = useMutation({
+    mutationFn: async (v: { evidenceId: string; spec: string; title: string }) => {
+      const res = await api.post(`${API_BASE}/submissions/${submissionId}/evidence-library/${v.evidenceId}/unlink`, { spec: v.spec });
+      return res.data as { filedUnder: string | null; linkedTo: string[] };
+    },
+    onSuccess: (d, v) => {
+      queryClient.invalidateQueries({ queryKey: ['evidence', submissionId] });
+      setDeleteAsk(null);
+      setDeleteAck(false);
+      const still = d?.filedUnder ? placeLabel(d.filedUnder) : '';
+      setLibNotice({ kind: 'ok', text:
+        v.spec === '*others'
+          ? `“${v.title}” now shows only under ${still}. The file was not deleted.`
+          : `Removed “${v.title}” from ${placeLabel(v.spec)}. The file was not deleted${still ? `: it is still filed under ${still}` : ''}${d?.linkedTo?.length ? ` and linked to ${d.linkedTo.length > 8 ? `${d.linkedTo.length} other answers` : d.linkedTo.map(placeLabel).join(', ')}` : ''}.`,
+      });
+    },
+    onError: (error: any) => setLibNotice({ kind: 'error', text: error.response?.data?.error || 'Failed to remove the link' }),
   });
 
   // Classify (or re-classify) an existing library file directly — assign it a
@@ -740,9 +802,23 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     });
   };
 
-  const handleDelete = (evidenceId: string, title: string) => {
-    if (window.confirm(`Delete "${title}"?`)) {
-      deleteMutation.mutate(evidenceId);
+  // Ask the server where the file is used first: a file used anywhere besides
+  // where it is filed gets the full warning (with "remove the link instead");
+  // a file used in one place gets a plain confirm.
+  const handleDelete = async (evidenceId: string, title: string, extra = '') => {
+    let usage: FileUsageInfo | null = null;
+    try {
+      const r = await api.get(`${API_BASE}/submissions/${submissionId}/evidence-library/${evidenceId}/usage`);
+      if (r?.data && Array.isArray(r.data.linkedTo)) usage = { ...r.data, linkedFiles: Array.isArray(r.data.linkedFiles) ? r.data.linkedFiles : [] };
+    } catch { /* fall through: the DELETE itself refuses a file in use */ }
+    if (usage && (usage.linkedTo.length > 0 || usage.linkedFiles.length > 0)) {
+      setDeleteAck(false);
+      setDeleteAsk({ id: evidenceId, title, usage });
+      return;
+    }
+    const where = usage?.filedUnder ? `\n\nIt is filed under ${placeLabel(usage.filedUnder)} and will be removed from there.` : '';
+    if (window.confirm(`Delete "${title}"?${extra}${where}`)) {
+      deleteMutation.mutate({ id: evidenceId, title });
     }
   };
 
@@ -815,7 +891,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   );
   const evidenceById = useMemo(() => new Map(allEvidence.map((e) => [e._id, e])), [allEvidence]);
 
-  const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string } = {}) => {
+  const renderEvidenceItem = (item: Evidence, opts: { linkedHere?: boolean; linkKey?: string; place?: string } = {}) => {
     const title =
       item.evidenceType === 'url'
         ? item.url?.title || 'Untitled Link'
@@ -830,6 +906,11 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     const apSuggest = !item.standardCode && !excluded ? insight?.appendixSuggestion : null;
     const parentRef = insight?.appendixParent || null;
     const kids = insight?.linkedFiles || [];
+    // Every OTHER answer it shows under, as the server sees it now.
+    const elsewhere = insight?.placements
+      ? insight.placements.linkedTo
+      : Array.from(new Set([...extraSpecs.map((x) => (x.specCode ? `${x.standardCode}.${x.specCode}` : x.standardCode)), ...(route?.citedIn || [])]))
+          .filter((k) => k !== (item.specCode ? `${item.standardCode}.${item.specCode}` : item.standardCode));
 
     return (
       <div
@@ -899,15 +980,26 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
               <p className="text-xs text-gray-500 truncate mt-0.5">{desc}</p>
             )}
             {linkedHere && (
-              <p className="mt-0.5 text-[11px] text-sky-800" data-testid={`linked-here-${item._id}`}>
+              <p className="mt-0.5 text-[11px] text-sky-800 whitespace-normal" data-testid={`linked-here-${item._id}`}>
                 Filed under {specLabel(item.standardCode, item.specCode)} — linked here too
+                {!readOnly && opts.place && (
+                  <button
+                    onClick={() => unlinkMutation.mutate({ evidenceId: item._id, spec: opts.place!, title })}
+                    disabled={unlinkMutation.isPending}
+                    data-testid={`unlink-spec-${item._id}`}
+                    title={`Stop showing this file under ${placeLabel(opts.place)}. The file is NOT deleted — it stays filed under ${specLabel(item.standardCode, item.specCode)}.`}
+                    className="ml-2 inline-flex items-center gap-0.5 rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-50 disabled:opacity-50"
+                  >
+                    <X className="w-3 h-3" />
+                    Remove from {placeLabel(opts.place)}
+                  </button>
+                )}
               </p>
             )}
             {!linkedHere && item.standardCode && route?.appendix && (
               <p className="mt-0.5 text-[11px] text-indigo-800" data-testid={`appendix-chip-${item._id}`}>
                 <BookMarked className="w-3 h-3 inline-block mr-1 -mt-0.5" />
                 Appendix {route.appendix}{route.course ? ` (${route.course})` : ''}
-                {route.citedIn && route.citedIn.length > 0 && <> → linked to {route.citedIn.join(', ')}</>}
               </p>
             )}
             {parentRef && (
@@ -967,9 +1059,34 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 )}
               </div>
             )}
-            {!linkedHere && item.standardCode && extraSpecs.length > 0 && (
-              <p className="mt-0.5 text-[11px] text-sky-800" data-testid={`also-filed-${item._id}`}>
-                Also filed under {extraSpecs.map((x) => specLabel(x.standardCode, x.specCode)).join(', ')}
+            {!linkedHere && item.standardCode && elsewhere.length > 0 && (
+              <p className="mt-0.5 text-[11px] text-sky-800 whitespace-normal" data-testid={`also-filed-${item._id}`}>
+                <span title={elsewhere.map(placeLabel).join(', ')}>
+                  Also shows under {elsewhere.slice(0, 6).map(placeLabel).join(', ')}
+                  {elsewhere.length > 6 && ` and ${elsewhere.length - 6} more`}
+                </span>
+                {!readOnly && (
+                  <button
+                    onClick={() => {
+                      if (window.confirm(`Remove "${title}" from ${elsewhere.length > 12 ? `${elsewhere.length} other answers` : elsewhere.map(placeLabel).join(', ')}?\n\nThe file is NOT deleted. It stays in the library, filed under ${specLabel(item.standardCode, item.specCode)} only.`)) {
+                        unlinkMutation.mutate({ evidenceId: item._id, spec: '*others', title });
+                      }
+                    }}
+                    disabled={unlinkMutation.isPending}
+                    data-testid={`unlink-others-${item._id}`}
+                    title="Keep the file filed here, but stop showing it under the other answers. The file is not deleted."
+                    className="ml-2 inline-flex items-center gap-0.5 rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-50 disabled:opacity-50"
+                  >
+                    <X className="w-3 h-3" />
+                    Remove from other answers
+                  </button>
+                )}
+              </p>
+            )}
+            {!linkedHere && insight?.nameFolderMismatch && (
+              <p className="mt-1 text-[11px] font-medium text-amber-800 whitespace-normal" data-testid={`name-folder-mismatch-${item._id}`}>
+                <AlertTriangle className="w-3 h-3 inline-block mr-1 -mt-0.5" />
+                Named Appendix {insight.nameFolderMismatch.name}, but it is in the “{insight.nameFolderMismatch.folderName}” folder (Appendix {insight.nameFolderMismatch.folder}).
               </p>
             )}
             {!linkedHere && dup && (
@@ -981,9 +1098,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   : ' (also not filed yet)'}
                 {!readOnly && (
                   <button
-                    onClick={() => {
-                      if (window.confirm(`Delete "${title}"?\n\nIt is the same file as "${dup.name}" (same size and name), which stays in the library.`)) deleteMutation.mutate(item._id);
-                    }}
+                    onClick={() => handleDelete(item._id, title, `\n\nIt is the same file as "${dup.name}" (same size and name), which stays in the library.`)}
                     disabled={deleteMutation.isPending}
                     data-testid={`dup-delete-${item._id}`}
                     className="ml-2 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
@@ -1358,7 +1473,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
               return !pid || !items.some((p) => p._id === pid);
             })
             .map((it) => renderEvidenceItem(it))}
-          {extra.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: key }))}
+          {extra.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: key, place: sectionToPlaceKey(key) }))}
           {apGroups.map(([label, files]) => {
             const gk = `link:${key}:${label}`;
             const open = expandedStandards.has(gk);
@@ -1375,7 +1490,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   <span className="font-medium">{entry?.title || `Appendix ${label}`}</span>
                   <span className="text-indigo-600/80">— {files.length} linked file{files.length === 1 ? '' : 's'} (this answer cites it)</span>
                 </button>
-                {open && <div className="ml-4">{files.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: gk }))}</div>}
+                {open && <div className="ml-4">{files.map((it) => renderEvidenceItem(it, { linkedHere: true, linkKey: gk, place: sectionToPlaceKey(key) }))}</div>}
               </div>
             );
           })}
@@ -2145,6 +2260,18 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
 
       {/* Accordion list */}
       <div className="flex-1 overflow-y-auto p-4">
+        {libNotice && (
+          <div
+            role="status"
+            data-testid="library-notice"
+            className={`mb-3 flex items-start gap-2 rounded border px-3 py-2 text-sm ${libNotice.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-red-200 bg-red-50 text-red-800'}`}
+          >
+            <span className="min-w-0 flex-1 break-words">{libNotice.text}</span>
+            <button onClick={() => setLibNotice(null)} aria-label="Dismiss" className="flex-shrink-0 opacity-70 hover:opacity-100">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="w-6 h-6 animate-spin text-teal-500" />
@@ -2181,6 +2308,89 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
           </div>
         )}
       </div>
+
+      {/* Delete warning: the file is used in other places (Kennesaw, 2026-12-09). */}
+      {deleteAsk && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="delete-warning-title" data-testid="delete-warning">
+          <div className="w-full max-w-lg rounded-lg bg-white shadow-xl">
+            <div className="flex items-start gap-3 border-b border-amber-200 bg-amber-50 px-5 py-4 rounded-t-lg">
+              <AlertTriangle className="mt-0.5 h-5 w-5 flex-shrink-0 text-amber-600" />
+              <div className="min-w-0">
+                <h2 id="delete-warning-title" className="text-base font-semibold text-gray-900">This file is used in other places</h2>
+                <p className="mt-0.5 text-sm text-gray-700 break-words">“{deleteAsk.title}”</p>
+              </div>
+            </div>
+            <div className="space-y-3 px-5 py-4 text-sm text-gray-800">
+              <ul className="space-y-1" data-testid="delete-warning-usage">
+                {deleteAsk.usage.filedUnder && (
+                  <li><span className="font-medium">Filed under:</span> {placeLabel(deleteAsk.usage.filedUnder)}</li>
+                )}
+                {deleteAsk.usage.linkedTo.length > 0 && (
+                  <li><span className="font-medium">Also shows under:</span> {deleteAsk.usage.linkedTo.map(placeLabel).join(', ')}</li>
+                )}
+                {deleteAsk.usage.linkedFiles.length > 0 && (
+                  <li><span className="font-medium">Files linked to it:</span> {deleteAsk.usage.linkedFiles.join(', ')}</li>
+                )}
+              </ul>
+              {(() => {
+                const twin = insightById.get(deleteAsk.id)?.duplicateOf;
+                return twin ? (
+                  <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900" data-testid="delete-warning-twin">
+                    An identical copy stays in the library: <span className="font-semibold">“{twin.name}”</span>
+                    {twin.standardCode ? `, filed under ${specLabel(twin.standardCode, twin.specCode)}` : ''}.
+                  </p>
+                ) : null;
+              })()}
+              <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                <span className="font-semibold">Deleting the file removes it from ALL of these places.</span>
+                {deleteAsk.usage.linkedFiles.length > 0 && ' The files linked to it lose their appendix file.'}
+              </p>
+              {deleteAsk.usage.linkedTo.length > 0 && (
+                <p>
+                  To take it away from answers where it doesn’t belong, <span className="font-semibold">remove the link instead</span>. The file stays in the library.
+                </p>
+              )}
+              {deleteAsk.usage.linkedTo.length > 0 && deleteAsk.usage.filedUnder && (
+                <button
+                  onClick={() => unlinkMutation.mutate({ evidenceId: deleteAsk.id, spec: '*others', title: deleteAsk.title })}
+                  disabled={unlinkMutation.isPending}
+                  data-testid="delete-warning-unlink-others"
+                  className="w-full rounded border border-sky-300 bg-sky-50 px-3 py-2 text-left text-sm font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                >
+                  Remove the links only. Keep the file under {placeLabel(deleteAsk.usage.filedUnder)}.
+                </button>
+              )}
+              <label className="flex items-start gap-2 pt-1 text-sm text-gray-800">
+                <input
+                  type="checkbox"
+                  checked={deleteAck}
+                  onChange={(e) => setDeleteAck(e.target.checked)}
+                  data-testid="delete-warning-ack"
+                  className="mt-0.5"
+                />
+                I understand: delete this file from every place listed above.
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-gray-100 px-5 py-3">
+              <button
+                onClick={() => { setDeleteAsk(null); setDeleteAck(false); }}
+                data-testid="delete-warning-cancel"
+                className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => deleteMutation.mutate({ id: deleteAsk.id, title: deleteAsk.title, confirmInUse: true })}
+                disabled={!deleteAck || deleteMutation.isPending}
+                data-testid="delete-warning-delete"
+                className="rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Delete the file everywhere
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Preview Modal */}
       {previewEvidence && (

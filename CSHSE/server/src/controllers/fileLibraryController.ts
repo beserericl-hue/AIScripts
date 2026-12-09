@@ -26,9 +26,15 @@ import {
   appendixMapRows,
   compareFolderWithLibrary,
   evidenceAppendix,
+  effectiveAppendixLinks,
   evidenceFileName,
+  filePlacements,
+  FilePlacements,
   findDuplicates,
+  linkedSpecsOf,
+  nameFolderMismatch,
   normalizeSpecChoices,
+  specKey,
   toLibraryFileLite,
   LibraryFileLite,
 } from '../services/fileLibraryOrganizer';
@@ -79,6 +85,10 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
   const catalog = appendixCatalog(narratives);
   const byNumber = new Map(catalog.map((c) => [c.appendix, c]));
   const evs = await liveLibrary(submission._id);
+  // Self-heal links to answers that no longer cite the appendix (readers too:
+  // it only removes stale derived links, never a coordinator's choice).
+  await pruneStaleAppendixLinks(submission, evs).catch((e) => console.warn('[FileLibrary] prune stale appendix links failed:', e?.message));
+  const liveCited = new Map(catalog.map((c) => [c.appendix, c.citedIn]));
   const lites = evs.map(toLibraryFileLite).filter(Boolean) as LibraryFileLite[];
   const dups = findDuplicates(lites);
   const byId = new Map(evs.map((e: any) => [String(e._id), e]));
@@ -106,6 +116,14 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
       id,
       appendixParent: parent ? { id: pid, name: evidenceFileName(parent), appendix: evidenceAppendix(parent)?.label || null } : null,
       linkedFiles: childrenOf.get(id) || [],
+      // Where it shows NOW: filed under + every other answer (extra Standards
+      // and the answers that still cite its appendix).
+      placements: filePlacements(ev, liveCitedInFor(ev, liveCited)),
+      // "APPENDIX XII …" delivered in the APPENDIX XVII folder.
+      nameFolderMismatch: (() => {
+        const m = nameFolderMismatch(evidenceFileName(ev), ev?.metadata?.sourcePath);
+        return m ? { name: m.name.label, folder: m.folder.label, folderName: m.folder.folder || '' } : null;
+      })(),
       appendix: ap ? { ...ap, title: cat?.title || `Appendix ${ap.label}`, citedIn: cat?.citedIn || [] } : null,
       // "Appendix XVI → 11.a, 13.a, 16.c … [Accept]" for a file not filed yet.
       appendixSuggestion: unassigned && ap && cat ? { appendix: ap.appendix, label: cat.label, title: cat.title, citedIn: cat.citedIn, source: ap.source, folder: ap.folder } : null,
@@ -389,4 +407,165 @@ export async function deleteDuplicateCopies(req: AuthedRequest, res: Response): 
     );
   }
   res.json({ ok: true, deleted: doomed.length, files: doomed });
+}
+
+// ------------------------------------------------ links: where a file is used
+
+/** Live "citing answers" per appendix NUMBER, from the self-study's current text. */
+function liveCitedInByNumber(submission: any): Map<number, string[]> {
+  return new Map(appendixCatalog(gatherNarrativeTuples(submission)).map((c) => [c.appendix, c.citedIn]));
+}
+
+function liveCitedInFor(ev: any, live: Map<number, string[]>): string[] | undefined {
+  const n = ev?.metadata?.appendixRoute?.appendix ? numeralToInt(String(ev.metadata.appendixRoute.appendix)) : null;
+  return n ? live.get(n) : undefined;
+}
+
+export interface FileUsage extends FilePlacements {
+  /** Files linked to this one as their appendix file. */
+  linkedFiles: string[];
+  /** The appendix file this one is linked to. */
+  appendixFile: string | null;
+}
+
+/**
+ * Where a library file is used — what deleting it would remove it from.
+ * Shared with DELETE /evidence/:id, which refuses to delete a file that is
+ * used anywhere besides where it is filed unless the caller confirms.
+ */
+export async function fileUsage(submission: any, ev: any): Promise<FileUsage> {
+  const live = liveCitedInByNumber(submission);
+  const base = { submissionId: submission._id, isDeleted: { $ne: true }, isCurrentVersion: { $ne: false } };
+  const kids: any[] = await SupportingEvidence.find({ ...base, 'metadata.appendixParentId': String(ev._id) })
+    .select('file.originalName url.title description').lean();
+  const pid = ev?.metadata?.appendixParentId ? String(ev.metadata.appendixParentId) : '';
+  const parent: any = pid && mongoose.Types.ObjectId.isValid(pid)
+    ? await SupportingEvidence.findOne({ _id: pid, ...base }).select('file.originalName url.title description').lean()
+    : null;
+  return {
+    ...filePlacements(ev, liveCitedInFor(ev, live)),
+    linkedFiles: kids.map(evidenceFileName),
+    appendixFile: parent ? evidenceFileName(parent) : null,
+  };
+}
+
+/** True when a delete would take the file away from more than the place it is filed. */
+export function usedElsewhere(u: FileUsage): boolean {
+  return u.linkedTo.length > 0 || u.linkedFiles.length > 0;
+}
+
+/** GET /api/submissions/:submissionId/evidence-library/:evidenceId/usage */
+export async function getEvidenceUsage(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await _loadOwnedSubmission(req as any, res);
+  if (!submission) return;
+  const { evidenceId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(evidenceId)) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const ev: any = await SupportingEvidence.findOne({ _id: evidenceId, submissionId: submission._id, isDeleted: { $ne: true } })
+    .select('-file.data -extractedText -metadata.description').lean();
+  if (!ev) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const usage = await fileUsage(submission, ev);
+  res.json({ ok: true, name: evidenceFileName(ev), ...usage, usedElsewhere: usedElsewhere(usage) });
+}
+
+/**
+ * POST /api/submissions/:submissionId/evidence-library/:evidenceId/unlink
+ *   { spec: "10.b" }      → the file no longer shows under 10.b. The FILE stays.
+ *   { spec: "*others" }   → it shows only where it is filed.
+ * Removing the place it is FILED moves it to its next linked answer; when it is
+ * filed nowhere else the request is refused (use Change Standard or Delete) —
+ * a remove never turns a file into an unassigned one.
+ * (Kennesaw, Monica 2026-12-09: Standard 11's appendix files listed under 10.)
+ */
+export async function unlinkEvidenceFromSpec(req: AuthedRequest, res: Response): Promise<void> {
+  const submission = await loadForWrite(req, res);
+  if (!submission) return;
+  const { evidenceId } = req.params;
+  const spec = String(req.body?.spec || '').trim().toLowerCase();
+  if (!mongoose.Types.ObjectId.isValid(evidenceId)) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  if (spec !== '*others' && !/^(introduction|\d{1,2}(\.[a-z]{1,2})?)$/.test(spec)) {
+    res.status(400).json({ error: 'Choose the answer to remove the file from (e.g. "10.b").' });
+    return;
+  }
+  const ev: any = await SupportingEvidence.findOne({ _id: evidenceId, submissionId: submission._id, isDeleted: { $ne: true } })
+    .select('-file.data -extractedText -metadata.description').lean();
+  if (!ev) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  const live = liveCitedInByNumber(submission);
+  const before = filePlacements(ev, liveCitedInFor(ev, live));
+  const storedCited: string[] = Array.isArray(ev?.metadata?.appendixRoute?.citedIn) ? ev.metadata.appendixRoute.citedIn.map(String) : [];
+  const linked = linkedSpecsOf(ev);
+  const $set: Record<string, any> = {};
+  const $unset: Record<string, any> = {};
+  let newFiled = before.filedUnder;
+  if (spec === '*others') {
+    $set['metadata.linkedSpecs'] = [];
+    if (ev?.metadata?.appendixRoute) $set['metadata.appendixRoute.citedIn'] = storedCited.filter((k) => k === before.filedUnder);
+  } else if (spec === before.filedUnder) {
+    const next = before.linkedTo[0];
+    if (!next) {
+      res.status(409).json({
+        code: 'ONLY_PLACE',
+        error: `This is the only place “${evidenceFileName(ev)}” is filed. To move it, use Change Standard. To remove the file itself, use Delete.`,
+      });
+      return;
+    }
+    const [std, sp] = next.split('.');
+    newFiled = next;
+    $set.standardCode = std;
+    if (sp) $set.specCode = sp; else $unset.specCode = '';
+    $set['metadata.linkedSpecs'] = linked.filter((l) => specKey(l.standardCode, l.specCode) !== next);
+    if (ev?.metadata?.appendixRoute) $set['metadata.appendixRoute.citedIn'] = storedCited.filter((k) => k !== spec);
+  } else if (before.linkedTo.includes(spec) || storedCited.includes(spec)) {
+    $set['metadata.linkedSpecs'] = linked.filter((l) => specKey(l.standardCode, l.specCode) !== spec);
+    if (ev?.metadata?.appendixRoute) $set['metadata.appendixRoute.citedIn'] = storedCited.filter((k) => k !== spec);
+  } else {
+    res.status(400).json({ error: `“${evidenceFileName(ev)}” is not linked to ${spec}.` });
+    return;
+  }
+  // Targeted $set — never a whole-metadata save (the edit/approve lost-update race).
+  await SupportingEvidence.updateOne(
+    { _id: ev._id, submissionId: submission._id },
+    { $set, ...(Object.keys($unset).length ? { $unset } : {}) }
+  );
+  if (newFiled !== before.filedUnder && newFiled) {
+    const [std, sp] = newFiled.split('.');
+    await syncRailDoc(submission, String(ev._id), std, sp, `Removed from ${spec} by the coordinator`);
+  }
+  const after: any = await SupportingEvidence.findById(ev._id).select('-file.data -extractedText -metadata.description').lean();
+  res.json({ ok: true, removedFrom: spec, ...filePlacements(after, liveCitedInFor(after, live)) });
+}
+
+/**
+ * Drop answers that no longer cite a file's appendix from its stored link list
+ * (metadata.appendixRoute.citedIn) — the AI review reads that list. Only
+ * appendices the live text still cites are touched, so an unreadable or empty
+ * self-study never wipes links. Returns the number of files corrected.
+ */
+export async function pruneStaleAppendixLinks(submission: any, evs?: any[]): Promise<number> {
+  const live = liveCitedInByNumber(submission);
+  if (!live.size) return 0;
+  const files = evs || (await liveLibrary(submission._id));
+  const ops: any[] = [];
+  for (const ev of files) {
+    const stored = ev?.metadata?.appendixRoute?.citedIn;
+    if (!Array.isArray(stored) || !stored.length) continue;
+    const liveList = liveCitedInFor(ev, live);
+    if (!liveList) continue;
+    const kept = effectiveAppendixLinks(stored, liveList);
+    if (kept.length === stored.length) continue;
+    ops.push({ updateOne: { filter: { _id: ev._id, submissionId: submission._id }, update: { $set: { 'metadata.appendixRoute.citedIn': kept } } } });
+  }
+  if (ops.length) await SupportingEvidence.bulkWrite(ops, { ordered: false });
+  return ops.length;
 }

@@ -11,6 +11,7 @@ import { isCurriculumMatrixDocument, notCurriculumMatrixFilter } from '../servic
 const isReaderRole = (role?: string) => role === 'reader' || role === 'lead_reader';
 const hiddenFromReader = (role: string | undefined, ev: any) => isReaderRole(role) && isCurriculumMatrixDocument(ev);
 import { asyncHandler } from '../middleware/errorHandler';
+import { fileUsage, usedElsewhere } from './fileLibraryController';
 import {
   AppError,
   ValidationError,
@@ -723,6 +724,25 @@ export const deleteEvidence = asyncHandler(async (req: AuthenticatedRequest, res
 
   if (!canDelete) {
     throw new AuthorizationError('You cannot delete this evidence');
+  }
+
+  // A file that also shows under OTHER answers (extra Standards, its appendix's
+  // citing answers) or has files linked to it is deleted only on explicit
+  // confirmation — "remove it from 10.b" must not silently delete it from 11.a
+  // too (Kennesaw, 2026-12-09). The caller retries with ?confirm=in-use.
+  if (String(req.query?.confirm || '') !== 'in-use') {
+    const sub = await Submission.findById(submissionId);
+    if (sub) {
+      const usage = await fileUsage(sub, evidence.toObject());
+      if (usedElsewhere(usage)) {
+        res.status(409).json({
+          code: 'FILE_IN_USE',
+          error: 'This file is used in other places. Deleting it removes it from all of them.',
+          usage,
+        });
+        return;
+      }
+    }
   }
 
   // Soft delete

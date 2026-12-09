@@ -428,3 +428,118 @@ describe('8. Kennesaw Dec 8: duplicates, file list, faculty matrix', () => {
     expect((await get(m._id)).tags).toContain('excluded:curriculum-matrix');
   });
 });
+
+describe('9. Kennesaw Dec 9: remove a link (not the file); warn before deleting a file used elsewhere', () => {
+  const route = (citedIn: string[]) => ({ appendixRoute: { appendix: 'XVI', standardCode: '13', specCode: 'a', citedIn, source: 'name', at: new Date() } });
+  const pc = (r: any, token: string) => r.set('Authorization', `Bearer ${token}`);
+
+  it('POSITIVE: links to an answer that no longer cites the appendix are dropped (insights + stored list)', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('APPENDIX XVI Videos.docx', { standardCode: '13', specCode: 'a', metadata: route(['10.b', '11.a', '13.a', '16.c']) });
+    const ins = await pc(request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`), token);
+    expect(ins.status).toBe(200);
+    expect(ins.body.files.find((x: any) => x.id === String(f._id)).placements).toEqual({ filedUnder: '13.a', linkedTo: ['11.a', '16.c'] });
+    expect((await get(f._id)).metadata.appendixRoute.citedIn).toEqual(['11.a', '13.a', '16.c']);
+  });
+
+  it('NEGATIVE: an appendix the text no longer cites at all keeps its stored links (never wiped)', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('APPENDIX XXII Exams.docx', { standardCode: '12', specCode: 'a', metadata: { appendixRoute: { appendix: 'XXII', standardCode: '12', specCode: 'a', citedIn: ['12.a', '12.b'], source: 'name', at: new Date() } } });
+    await pc(request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`), token);
+    expect((await get(f._id)).metadata.appendixRoute.citedIn).toEqual(['12.a', '12.b']);
+  });
+
+  it('POSITIVE: "Remove from 11.a" removes only that link — the file stays, filed where it was, still linked elsewhere', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('APPENDIX XVI Videos.docx', { standardCode: '13', specCode: 'a', metadata: { ...route(['11.a', '13.a', '16.c']), linkedSpecs: [{ standardCode: '4', specCode: 'a' }] } });
+    const r = await pc(request(app).post(`/api/submissions/${sub._id}/evidence-library/${f._id}/unlink`), token).send({ spec: '11.a' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ filedUnder: '13.a', linkedTo: ['4.a', '16.c'] });
+    const s = await get(f._id);
+    expect(s.isDeleted).toBe(false);
+    expect(s).toMatchObject({ standardCode: '13', specCode: 'a' });
+    expect(s.metadata.appendixRoute.citedIn).toEqual(['13.a', '16.c']);
+    // An extra Standard is removed the same way.
+    const r2 = await pc(request(app).post(`/api/submissions/${sub._id}/evidence-library/${f._id}/unlink`), token).send({ spec: '4.a' });
+    expect(r2.body.linkedTo).toEqual(['16.c']);
+    expect((await get(f._id)).metadata.linkedSpecs).toEqual([]);
+  });
+
+  it('POSITIVE: "Remove from all other answers" keeps the file filed where it is; removing where it is FILED moves it to its next link', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('2026 TRANSFER DATA.xlsx', { standardCode: '13', specCode: 'a', metadata: route(['11.a', '13.a', '16.c']) });
+    const r = await pc(request(app).post(`/api/submissions/${sub._id}/evidence-library/${f._id}/unlink`), token).send({ spec: '*others' });
+    expect(r.body).toMatchObject({ filedUnder: '13.a', linkedTo: [] });
+    const g = await mk('APPENDIX XVI Rubric.docx', { standardCode: '11', specCode: 'a', metadata: route(['11.a', '13.a', '16.c']) });
+    const m = await pc(request(app).post(`/api/submissions/${sub._id}/evidence-library/${g._id}/unlink`), token).send({ spec: '11.a' });
+    expect(m.status).toBe(200);
+    expect(m.body).toMatchObject({ filedUnder: '13.a', linkedTo: ['16.c'] });
+    expect(await get(g._id)).toMatchObject({ standardCode: '13', specCode: 'a', isDeleted: false });
+  });
+
+  it('NEGATIVE: removing the ONLY place a file is filed is refused (it never becomes unassigned); a reader cannot remove links', async () => {
+    const { sub, inst, token, mk } = await setup();
+    const f = await mk('Budget 2026.pdf', { standardCode: '9', specCode: 'a' });
+    const r = await pc(request(app).post(`/api/submissions/${sub._id}/evidence-library/${f._id}/unlink`), token).send({ spec: '9.a' });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(/only place .* Change Standard.* Delete/);
+    expect(await get(f._id)).toMatchObject({ standardCode: '9', specCode: 'a' });
+    const g = await mk('APPENDIX XVI Videos.docx', { standardCode: '13', specCode: 'a', metadata: route(['11.a', '13.a', '16.c']) });
+    const { user: reader } = await createUser({ role: 'reader', institutionId: String(inst._id) });
+    const rr = await request(app).post(`/api/submissions/${sub._id}/evidence-library/${g._id}/unlink`).set('Authorization', `Bearer ${signTokenFor(reader)}`).send({ spec: '11.a' });
+    expect(rr.status).toBe(403);
+    expect((await get(g._id)).metadata.appendixRoute.citedIn).toEqual(['11.a', '13.a', '16.c']);
+  });
+
+  it('NEGATIVE: deleting a file linked to other answers is refused with where it is used; POSITIVE: with ?confirm=in-use it is deleted', async () => {
+    const { sub, token, mk } = await setup();
+    const f = await mk('APPENDIX XVI Videos.docx', { standardCode: '13', specCode: 'a', metadata: route(['11.a', '13.a', '16.c']) });
+    const r = await pc(request(app).delete(`/api/submissions/${sub._id}/evidence/${f._id}`), token);
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'FILE_IN_USE', usage: { filedUnder: '13.a', linkedTo: ['11.a', '16.c'] } });
+    expect((await get(f._id)).isDeleted).toBe(false);
+    const u = await pc(request(app).get(`/api/submissions/${sub._id}/evidence-library/${f._id}/usage`), token);
+    expect(u.body).toMatchObject({ usedElsewhere: true, filedUnder: '13.a', linkedTo: ['11.a', '16.c'] });
+    const ok = await pc(request(app).delete(`/api/submissions/${sub._id}/evidence/${f._id}?confirm=in-use`), token);
+    expect(ok.status).toBe(200);
+    expect((await get(f._id)).isDeleted).toBe(true);
+  });
+
+  it('NEGATIVE: an appendix file with linked files is guarded too; POSITIVE: a file filed in one place only deletes without the guard', async () => {
+    const { sub, token, mk } = await setup();
+    const parent = await mk('APPENDIX XVI Course.docx', { standardCode: '13', specCode: 'a' });
+    await mk('Rubric.docx', { standardCode: '13', specCode: 'a', metadata: { appendixParentId: String(parent._id) } });
+    const r = await pc(request(app).delete(`/api/submissions/${sub._id}/evidence/${parent._id}`), token);
+    expect(r.status).toBe(409);
+    expect(r.body.usage.linkedFiles).toEqual(['Rubric.docx']);
+    const solo = await mk('Budget 2026.pdf', { standardCode: '9', specCode: 'a' });
+    const d = await pc(request(app).delete(`/api/submissions/${sub._id}/evidence/${solo._id}`), token);
+    expect(d.status).toBe(200);
+    expect((await get(solo._id)).isDeleted).toBe(true);
+  });
+});
+
+describe('10. Kennesaw Dec 9: "APPENDIX XII …" in the APPENDIX XVII folder', () => {
+  it('POSITIVE: the mislabelled copy is the duplicate (even when older); its correctly named twin is kept; insights flag it', async () => {
+    const { findDuplicates, nameFolderMismatch, toLibraryFileLite } = await import('../../src/services/fileLibraryOrganizer');
+    const { sub, token, mk } = await setup();
+    const wrong = await mk('APPENDIX XII POLICY debate activity.docx', { size: 25093, standardCode: '14', specCode: 'd', metadata: { sourcePath: 'APPENDIX XVII HS 3200 Assignments/APPENDIX XII POLICY debate activity.docx' } });
+    const right = await mk('APPENDIX XVII POLICY debate activity.docx', { size: 25093, standardCode: '12', specCode: 'h', metadata: { sourcePath: 'APPENDIX XVII HS 3200 Assignments/APPENDIX XVII POLICY debate activity.docx' } });
+    const lib = [await get(wrong._id), await get(right._id)].map(toLibraryFileLite) as any[];
+    const d = findDuplicates(lib);
+    expect(d.get(String(wrong._id))?.name).toBe('APPENDIX XVII POLICY debate activity.docx');
+    expect(d.has(String(right._id))).toBe(false);
+    expect(nameFolderMismatch('APPENDIX XII POLICY debate activity.docx', 'APPENDIX XVII HS 3200 Assignments/x.docx')).toMatchObject({ name: { label: 'XII' }, folder: { label: 'XVII' } });
+    const ins = await request(app).get(`/api/submissions/${sub._id}/evidence-library/insights`).set('Authorization', `Bearer ${token}`);
+    const f = (id: any) => ins.body.files.find((x: any) => x.id === String(id));
+    expect(f(wrong._id).nameFolderMismatch).toEqual({ name: 'XII', folder: 'XVII', folderName: 'APPENDIX XVII HS 3200 Assignments' });
+    expect(f(right._id).nameFolderMismatch).toBeNull();
+  });
+
+  it('NEGATIVE: name and folder agree, or no folder → no mismatch', async () => {
+    const { nameFolderMismatch } = await import('../../src/services/fileLibraryOrganizer');
+    expect(nameFolderMismatch('APPENDIX XVII Week 5.pptx', 'APPENDIX XVII HS 3200/APPENDIX XVII Week 5.pptx')).toBeNull();
+    expect(nameFolderMismatch('APPENDIX XII Week 5.pptx', null)).toBeNull();
+    expect(nameFolderMismatch('Week 5.pptx', 'APPENDIX XVII HS 3200/Week 5.pptx')).toBeNull();
+  });
+});

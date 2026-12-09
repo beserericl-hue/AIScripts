@@ -145,7 +145,7 @@ describe('4. duplicates', () => {
     expect(line.textContent).toMatch(/Duplicate of “APPENDIX XVI Podcast_Final_Rubric\.docx” \(already filed under 16\.c · Appendix XVI\)/);
     expect(api.delete).not.toHaveBeenCalled(); // never automatic
     fireEvent.click(screen.getByTestId('dup-delete-d1'));
-    expect(window.confirm).toHaveBeenCalled();
+    await waitFor(() => expect(window.confirm).toHaveBeenCalled());
     await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/api/submissions/s1/evidence/d1'));
   });
 
