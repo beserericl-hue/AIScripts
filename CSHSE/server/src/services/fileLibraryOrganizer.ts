@@ -19,6 +19,7 @@ import {
   numeralToInt,
   appendixCitations,
   appendixCourseName,
+  expandAppendixRanges,
   NarrativeTuple,
 } from './evidenceStandardSuggester';
 
@@ -313,7 +314,7 @@ export function appendixCatalog(narratives: NarrativeTuple[]): AppendixCatalogEn
   for (const n of narratives) {
     if (!n.specCode) continue;
     const key = `${n.standardCode}.${n.specCode}`;
-    const text = n.content || '';
+    const text = expandAppendixRanges(n.content || '');
     for (const m of text.matchAll(/\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi)) {
       const a = numeralToInt(m[1]);
       if (!a || a > 30) continue;

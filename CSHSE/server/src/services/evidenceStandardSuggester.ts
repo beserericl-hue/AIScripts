@@ -194,6 +194,36 @@ export function appendixStandardMap(narratives: NarrativeTuple[]): Map<number, s
 export interface AppendixCitation { std: string; spec: string; count: number }
 
 /**
+ * Expand appendix RANGES ("See Appendix XI – Appendix XXIII", "Appendices XI-XXIII",
+ * "Appendix XI through XXIII") into one citation per appendix, ends included,
+ * before citations are read. Kennesaw 4.a (Monica, Dec 10): "See Appendix XI –
+ * Appendix XXIII" cites every course appendix, but only XI and XXIII showed.
+ * "Appendix IV – 1 Syllabi Links" (an item number) is not a range: the second
+ * end must be roman like the first, or repeat the word "Appendix", and be larger.
+ * Each expanded appendix keeps the numeral style of the range (roman/arabic).
+ */
+export function expandAppendixRanges(text: string): string {
+  const re = /\bappendi(?:x|ces)\s+([ivxlc]+|\d{1,2})\s*(?:[-–—]|\bto\b|\bthrough\b|\bthru\b)\s*(appendix\s+)?([ivxlc]+|\d{1,2})(?![a-z0-9])/gi;
+  return (text || '').replace(re, (whole, a: string, word: string | undefined, b: string) => {
+    const roman = (s: string) => /^[ivxlc]+$/i.test(s);
+    if (!word && !(roman(a) && roman(b))) return whole;
+    const x = numeralToInt(a);
+    const y = numeralToInt(b);
+    if (!x || !y || y <= x || y > 30) return whole;
+    const out: string[] = [];
+    for (let n = x; n <= y; n++) out.push(`Appendix ${roman(a) ? toRoman(n) : n}`);
+    return out.join(' ; ');
+  });
+}
+
+function toRoman(n: number): string {
+  const t: [number, string][] = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let r = '';
+  for (const [v, l] of t) while (n >= v) { r += l; n -= v; }
+  return r;
+}
+
+/**
  * Every specification whose answer cites "Appendix <n>" (roman or arabic),
  * keyed by appendix number. "Appendix X" never matches inside "Appendix XI".
  */
@@ -202,7 +232,7 @@ export function appendixCitations(narratives: NarrativeTuple[]): Map<number, App
   const re = /\bappendix\s+([ivxlc]+|\d{1,2})(?![a-z0-9])/gi;
   for (const n of narratives) {
     if (!n.specCode) continue;
-    for (const m of (n.content || '').matchAll(re)) {
+    for (const m of expandAppendixRanges(n.content || '').matchAll(re)) {
       const a = numeralToInt(m[1]);
       if (!a || a > 30) continue;
       const k = `${n.standardCode}.${n.specCode}`;
