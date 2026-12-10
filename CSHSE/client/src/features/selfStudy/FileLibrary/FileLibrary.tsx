@@ -276,7 +276,12 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     queryFn: async () => {
       try {
         const response = await api.get(`${API_BASE}/submissions/${submissionId}/evidence-library/insights`);
-        return response.data as { appendices?: AppendixEntry[]; files?: FileInsight[]; safeDuplicateIds?: string[] };
+        return response.data as {
+          appendices?: AppendixEntry[];
+          files?: FileInsight[];
+          safeDuplicateIds?: string[];
+          introduction?: { appendices: Array<{ appendix: number; label: string; title: string }>; files: Array<{ id: string; appendix: number }> };
+        };
       } catch {
         return null;
       }
@@ -1685,10 +1690,23 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // but never shown in the library.
   const renderIntroductionAccordion = () => {
     const introFiles = sortByLibraryOrder(Object.values(evidenceByStandard['introduction'] || {}).flat(), evidenceOrderFields);
-    if (introFiles.length === 0) return null;
+    // Kennesaw (Dec 10): the appendices the introduction CITES ("See Appendix I …
+    // 1 Kennesaw Campus Map"), each a folder holding its files — the same view
+    // every standard's answer has.
+    const intro = insightsData?.introduction;
+    const introAps = assignmentFilter === 'unassigned' ? [] : intro?.appendices || [];
+    const folderFiles = new Map<number, Evidence[]>();
+    for (const f of intro?.files || []) {
+      const ev = evidenceById.get(f.id);
+      if (ev) folderFiles.set(f.appendix, [...(folderFiles.get(f.appendix) || []), ev]);
+    }
+    const inFolder = new Set((intro?.files || []).map((f) => f.id));
+    const loose = introFiles.filter((it) => !inFolder.has(it._id));
+    const count = new Set([...introFiles.map((it) => it._id), ...inFolder]).size;
+    if (introFiles.length === 0 && introAps.length === 0) return null;
     const isExpanded = expandedStandards.has('introduction');
     return (
-      <div key="introduction" className="border border-gray-200 rounded-lg overflow-hidden">
+      <div key="introduction" className="border border-gray-200 rounded-lg overflow-hidden" data-testid="file-library-introduction">
         <button
           onClick={() => toggleStandard('introduction')}
           className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-gray-50 transition-colors whitespace-nowrap"
@@ -1702,13 +1720,50 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
           <span className="text-sm text-gray-500 truncate flex-1">
             Files referenced in the program introduction
           </span>
-          <span className="flex-shrink-0 text-xs px-2 py-0.5 bg-teal-100 text-teal-700 rounded-full whitespace-nowrap">
-            {introFiles.length} file{introFiles.length !== 1 ? 's' : ''}
+          <span className="flex-shrink-0 text-xs px-2 py-0.5 bg-teal-100 text-teal-700 rounded-full whitespace-nowrap" data-testid="intro-count">
+            {introAps.length > 0 && `${introAps.length} appendix folder${introAps.length !== 1 ? 's' : ''} · `}
+            {count} file{count !== 1 ? 's' : ''}
           </span>
         </button>
         {isExpanded && (
           <div className="px-4 pb-4 pt-3 border-t border-gray-100">
-            {introFiles.map((it) => renderEvidenceItem(it))}
+            {introAps.map((a) => {
+              const gk = `link:introduction:${a.appendix}`;
+              const open = expandedStandards.has(gk);
+              const rows = sortByLibraryOrder(folderFiles.get(a.appendix) || [], evidenceOrderFields);
+              return (
+                <div key={gk} data-testid={`appendix-folder-introduction-${a.label}`}>
+                  <button
+                    onClick={() => toggleStandard(gk)}
+                    data-testid={`appendix-folder-toggle-introduction-${a.label}`}
+                    className="w-full flex items-center gap-2 py-1.5 px-3 text-left text-xs text-indigo-800 hover:bg-indigo-50 rounded"
+                    title={`The introduction cites Appendix ${a.label}`}
+                  >
+                    {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    {open ? <FolderOpen className="w-3.5 h-3.5" /> : <Folder className="w-3.5 h-3.5" />}
+                    <span className="font-medium">{a.title || `Appendix ${a.label}`}</span>
+                    {rows.length > 0 ? (
+                      <span className="text-indigo-600/80">— {rows.length} file{rows.length === 1 ? '' : 's'}</span>
+                    ) : (
+                      <span className="text-amber-700 font-medium" data-testid={`appendix-folder-empty-introduction-${a.label}`}>— cited, but no file in the library yet</span>
+                    )}
+                  </button>
+                  {open && (
+                    <div className="ml-4 border-l-2 border-indigo-100 pl-2">
+                      {rows.length === 0 ? (
+                        <p className="py-1.5 px-3 text-xs text-amber-800">
+                          The introduction cites Appendix {a.label}, but no file of Appendix {a.label} is in the library. Upload it with a name that starts with “APPENDIX {a.label}”.
+                        </p>
+                      ) : rows.map((it) => renderEvidenceItem(it, { inFolder: true }))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {loose.length > 0 && introAps.length > 0 && (
+              <p className="mt-1 px-3 text-[11px] font-medium uppercase tracking-wide text-gray-500">Other files filed under the introduction</p>
+            )}
+            {loose.map((it) => renderEvidenceItem(it))}
           </div>
         )}
       </div>
