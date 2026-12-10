@@ -423,11 +423,27 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollToSpec, isLoading]);
 
-  // Count evidence per standard
+  // Kennesaw (Dec 10): a file whose appendix this answer's text does NOT cite is
+  // not listed under it — it shows in the folders of the answers that do cite
+  // it. Only when no answer would show it does it stay where it is filed
+  // (labelled "not cited in this answer's text"), so no file ever disappears.
+  const hiddenHere = (item: Evidence, place: string): boolean => {
+    const n = appendixNumOf(item);
+    if (!n) return false;
+    if (appendices.some((a) => a.appendix === n && a.citedIn.includes(place))) return false;
+    const live = insightById.get(item._id)?.placements;
+    const elsewhere = live ? live.linkedTo : item.metadata?.appendixRoute?.citedIn || [];
+    return elsewhere.some((k) => k !== place);
+  };
+
+  // Count evidence per standard (files listed under it, see hiddenHere)
   const countForStandard = (code: string): number => {
     const specs = evidenceByStandard[code];
     if (!specs) return 0;
-    return Object.values(specs).reduce((sum, arr) => sum + arr.length, 0);
+    return Object.entries(specs).reduce(
+      (sum, [spec, arr]) => sum + arr.filter((it) => !hiddenHere(it, sectionToPlaceKey(`${code}.${spec}`))).length,
+      0,
+    );
   };
 
   // Get available specs for a selected standard
@@ -1496,7 +1512,10 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
       return d ? insightById.get(d.id)?.appendix?.appendix ?? null : null;
     };
     const add = (n: number, r: Row) => { const l = folders.get(n) || []; l.push(r); folders.set(n, l); };
-    for (const it of items) { const n = folderOf(it); if (n) add(n, { item: it, here: true }); else loose.push({ item: it, here: true }); }
+    for (const it of items) {
+      if (hiddenHere(it, place)) continue;
+      const n = folderOf(it); if (n) add(n, { item: it, here: true }); else loose.push({ item: it, here: true });
+    }
     for (const it of linked?.extra || []) { const n = folderOf(it); if (n) add(n, { item: it, here: false }); else loose.push({ item: it, here: false }); }
     for (const [n, list] of Object.entries(linked?.byAppendix || {})) for (const it of list) add(Number(n), { item: it, here: false });
     const cited = assignmentFilter === 'unassigned' ? [] : appendices.filter((a) => a.citedIn.includes(place));

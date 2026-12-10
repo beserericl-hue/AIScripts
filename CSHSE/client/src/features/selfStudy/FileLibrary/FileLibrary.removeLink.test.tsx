@@ -30,12 +30,17 @@ const policy = doc('pd', 'APPENDIX XVII Policy Debate.docx', { standardCode: '11
 const xii = doc('px', 'APPENDIX XII Policy Debate.docx', { standardCode: '10', specCode: 'b', metadata: { appendixRoute: { appendix: 'XII', citedIn: ['10.b', '11.b'] } } });
 const budget = doc('bg', 'Budget 2026.pdf', { standardCode: '10', specCode: 'b' });
 
+// The narrative's citations (what the stored routes were built from).
+const catalog = [
+  { appendix: 17, label: 'XVII', title: 'Appendix XVII', citedIn: ['11.a', '11.b'] },
+  { appendix: 12, label: 'XII', title: 'Appendix XII', citedIn: ['10.b', '11.b'] },
+];
 function mount(evidence: any[], files: any[], readOnly = false, usage: Record<string, any> = {}) {
   (api.get as any).mockImplementation((url: string) => {
     const m = url.match(/evidence-library\/([^/]+)\/usage/);
     if (m) return Promise.resolve({ data: usage[m[1]] });
     return Promise.resolve({
-      data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: [], files } : { evidence },
+      data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: catalog, files } : { evidence },
     });
   });
   (api.post as any).mockResolvedValue({ data: { ok: true, filedUnder: '11.a', linkedTo: [] } });

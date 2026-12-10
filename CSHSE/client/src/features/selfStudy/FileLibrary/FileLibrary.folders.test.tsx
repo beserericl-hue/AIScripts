@@ -144,4 +144,28 @@ describe('appendix folders per answer', () => {
     expect(empty.textContent).toMatch(/cited, but no file in the library yet/);
     expect(screen.queryByTestId('appendix-folder-matrix-12.h-IX')).toBeNull();
   });
+
+  // Kennesaw Dec 10: "files not cited in the text should not be listed under that standard".
+  const apsV = [...appendices, { appendix: 5, label: 'V', title: 'Appendix V — Internship Manual', citedIn: ['11.d'] }];
+  const vFile = doc('v2', 'APPENDIX V 2 Internship Education Manual.pdf', { standardCode: '12', specCode: 'h' });
+  const orphan = doc('o1', 'APPENDIX XXV Old Brochure.pdf', { standardCode: '12', specCode: 'h' });
+
+  it('POSITIVE: a file filed under an answer that does not cite its appendix is NOT listed there, only under the citing answer', async () => {
+    mount([xixHere, vFile], [...insights, ins('v2', 5, 'V', '12.h', ['11.d'])], apsV);
+    fireEvent.click(await screen.findByText('Standard 11'));
+    fireEvent.click(await screen.findByText('Standard 12'));
+    fireEvent.click(await screen.findByTestId('appendix-folder-toggle-11.d-V'));
+    expect(within(screen.getByTestId('appendix-folder-11.d-V')).getByTestId('file-link-row-v2')).toBeTruthy();
+    expect(document.getElementById('file-spec-12-h')).toBeNull(); // nothing else under 12.h → no section at all
+    expect(screen.queryByTestId('appendix-folder-12.h-V')).toBeNull();
+  });
+
+  it('NEGATIVE: a file whose appendix no answer cites stays where it is filed (never disappears)', async () => {
+    mount([xixHere, orphan], [...insights, ins('o1', 25, 'XXV', '12.h', [])]);
+    fireEvent.click(await screen.findByText('Standard 12'));
+    const toggle = await screen.findByTestId('appendix-folder-toggle-12.h-XXV');
+    expect(toggle.textContent).toMatch(/not cited in this answer/);
+    fireEvent.click(toggle);
+    expect(within(screen.getByTestId('appendix-folder-12.h-XXV')).getByTestId('file-row-o1')).toBeTruthy();
+  });
 });
