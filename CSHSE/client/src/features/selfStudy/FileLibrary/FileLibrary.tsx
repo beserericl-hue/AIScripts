@@ -305,6 +305,17 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
   // Files kept in the library but excluded from the self-study (see
   // EXCLUDED_MATRIX_TAG) — listed in their own section, never as Unassigned.
   const excludedItems = useMemo(() => allEvidence.filter(isExcludedFromSelfStudy), [allEvidence]);
+  // A cited appendix that IS the retired curriculum matrix (Kennesaw "APPENDIX IX
+  // CSHSE Baccalaureate Matrix", Dec 10): its folder shows the kept file and says
+  // why it is not reviewed, instead of "no file in the library yet".
+  const matrixByAppendix = useMemo(() => {
+    const m = new Map<number, Evidence[]>();
+    for (const it of excludedItems) {
+      const n = appendixOfName(it.file?.originalName || '')?.n;
+      if (n) m.set(n, [...(m.get(n) || []), it]);
+    }
+    return m;
+  }, [excludedItems]);
   const unassignedCount = unassignedItems.length;
 
   // Honour a deep-link request to show only the unassigned files (from the
@@ -1533,6 +1544,7 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
             const entry = appendices.find((a) => a.appendix === n);
             const label = entry?.label || rows.map((r) => insightById.get(r.item._id)?.appendix?.label || (r.item.metadata?.appendixRoute?.appendix ? String(r.item.metadata.appendixRoute.appendix).toUpperCase() : '')).find(Boolean) || String(n);
             const isCited = cited.some((a) => a.appendix === n);
+            const matrix = rows.length === 0 ? matrixByAppendix.get(n) || [] : [];
             return (
               <div key={gk} data-testid={`appendix-folder-${key}-${label}`}>
                 <button
@@ -1546,6 +1558,10 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                   <span className="font-medium">{entry?.title || `Appendix ${label}`}</span>
                   {rows.length > 0 ? (
                     <span className="text-indigo-600/80">— {rows.length} file{rows.length === 1 ? '' : 's'}</span>
+                  ) : matrix.length > 0 ? (
+                    <span className="text-gray-600" data-testid={`appendix-folder-matrix-${key}-${label}`}>
+                      — {matrix.length} file{matrix.length === 1 ? '' : 's'} · curriculum matrix, kept but not reviewed
+                    </span>
                   ) : (
                     <span className="text-amber-700 font-medium" data-testid={`appendix-folder-empty-${key}-${label}`}>— cited, but no file in the library yet</span>
                   )}
@@ -1553,7 +1569,16 @@ export function FileLibrary({ submissionId, readOnly = false, scrollToSpec = nul
                 </button>
                 {open && (
                   <div className="ml-4 border-l-2 border-indigo-100 pl-2">
-                    {rows.length === 0 ? (
+                    {rows.length === 0 && matrix.length > 0 ? (
+                      <>
+                        <p className="py-1.5 px-3 text-xs text-gray-700" data-testid={`appendix-folder-matrix-note-${key}-${label}`}>
+                          Appendix {label} is your curriculum matrix. It is in the library, but CSHSE no longer reviews the
+                          curriculum matrix as part of the self-study, so it is not filed under a Standard and the AI review does
+                          not read it. Readers will not see it.
+                        </p>
+                        {matrix.map((it) => renderEvidenceItem(it))}
+                      </>
+                    ) : rows.length === 0 ? (
                       <p className="py-1.5 px-3 text-xs text-amber-800">
                         The answer cites Appendix {label}, but no file of Appendix {label} is in the library. Upload it with a name that starts with “APPENDIX {label}”.
                       </p>
