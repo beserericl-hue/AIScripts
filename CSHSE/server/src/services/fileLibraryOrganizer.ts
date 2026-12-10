@@ -687,3 +687,41 @@ export function appendixMapCsv(rows: AppendixMapRow[]): string {
   for (const r of rows) lines.push(CSV_HEAD.map(([k]) => cell(r[k])).join(','));
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
+
+export interface IntroductionAppendices {
+  /** Appendices the program introduction cites, in appendix order. */
+  appendices: Array<{ appendix: number; label: string; title: string }>;
+  /** Library files of those appendices (numbered items the introduction names, when it names items). */
+  files: Array<{ id: string; appendix: number }>;
+}
+
+/**
+ * The appendices the program INTRODUCTION cites ("See Appendix I Required
+ * Introductory Material … 1 Kennesaw Campus Map 2 Marietta Campus Map") and the
+ * library files that belong to them. Kennesaw (Dec 10): the File Library had no
+ * way to see the files the introduction cites. When the introduction names
+ * numbered items, only those items' files count (like a standard's answer).
+ */
+export function introductionAppendices(
+  introText: string,
+  evs: any[],
+  catalog: AppendixCatalogEntry[],
+  skip: (ev: any) => boolean = () => false
+): IntroductionAppendices {
+  const intro = appendixCatalog([{ standardCode: 'introduction', specCode: 'intro', content: introText || '' } as NarrativeTuple]);
+  if (!intro.length) return { appendices: [], files: [] };
+  const byNumber = new Map(intro.map((c) => [c.appendix, c]));
+  const main = new Map(catalog.map((c) => [c.appendix, c]));
+  const files: IntroductionAppendices['files'] = [];
+  for (const ev of evs) {
+    if (skip(ev)) continue;
+    const ap = evidenceAppendix(ev);
+    const cat = ap ? byNumber.get(ap.appendix) : undefined;
+    if (!ap || !cat) continue;
+    if ((fileCitedIn(cat, evidenceFileName(ev)) || []).length) files.push({ id: String(ev._id), appendix: ap.appendix });
+  }
+  return {
+    appendices: intro.map((c) => ({ appendix: c.appendix, label: c.label, title: main.get(c.appendix)?.title || c.title })),
+    files,
+  };
+}

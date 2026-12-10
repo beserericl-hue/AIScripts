@@ -1808,7 +1808,7 @@ function normalizeMime(mime: string, filename: string): string {
 }
 
 /** Strip HTML → plain text for reference matching. */
-function htmlToPlain(html?: string | null): string {
+export function htmlToPlain(html?: string | null): string {
   return String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')

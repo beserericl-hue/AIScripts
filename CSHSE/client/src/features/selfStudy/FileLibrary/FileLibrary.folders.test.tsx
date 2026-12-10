@@ -55,9 +55,9 @@ const insights = [
   ins('pl', null, null, '12.d', []),
 ];
 
-function mount(evidence: any[], files: any[] = insights, aps: any[] = appendices) {
+function mount(evidence: any[], files: any[] = insights, aps: any[] = appendices, introduction?: any) {
   (api.get as any).mockImplementation((url: string) => Promise.resolve({
-    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: aps, files } : { evidence },
+    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: aps, files, introduction } : { evidence },
   }));
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -167,5 +167,33 @@ describe('appendix folders per answer', () => {
     expect(toggle.textContent).toMatch(/not cited in this answer/);
     fireEvent.click(toggle);
     expect(within(screen.getByTestId('appendix-folder-12.h-XXV')).getByTestId('file-row-o1')).toBeTruthy();
+  });
+
+  // Kennesaw Dec 10: "there is no way to see what files are listed in the introduction".
+  const mapK = doc('m1', 'APPENDIX I 1 KENNESAW CAMPUS MAP.pdf', { standardCode: '12', specCode: 'd' });
+  const mapM = doc('m2', 'APPENDIX I 2 MARIETTA CAMPUS MAP.pdf', { standardCode: '12', specCode: 'd' });
+  const introIns = { appendices: [{ appendix: 1, label: 'I', title: 'Appendix I — Required Introductory Material' }], files: [{ id: 'm1', appendix: 1 }, { id: 'm2', appendix: 1 }] };
+
+  it('POSITIVE: the Introduction section shows an Appendix I folder holding the files the introduction cites', async () => {
+    mount([xixHere, plain, mapK, mapM], [...insights, ins('m1', 1, 'I', '12.d', []), ins('m2', 1, 'I', '12.d', [])], appendices, introIns);
+    fireEvent.click(await screen.findByText('Introduction'));
+    expect(screen.getByTestId('intro-count').textContent).toMatch(/1 appendix folder · 2 files/);
+    fireEvent.click(screen.getByTestId('appendix-folder-toggle-introduction-I'));
+    const folder = screen.getByTestId('appendix-folder-introduction-I');
+    expect(within(folder).getByText('APPENDIX I 1 KENNESAW CAMPUS MAP.pdf')).toBeTruthy();
+    expect(within(folder).getByText('APPENDIX I 2 MARIETTA CAMPUS MAP.pdf')).toBeTruthy();
+    expect(within(folder).queryByText('Advisory Board Minutes.pdf')).toBeNull();
+  });
+
+  it('NEGATIVE: an introduction that cites no appendix (and has no files) shows no Introduction section', async () => {
+    mount([xixHere, plain], insights, appendices, { appendices: [], files: [] });
+    await screen.findByText('Standard 12');
+    expect(screen.queryByTestId('file-library-introduction')).toBeNull();
+  });
+
+  it('NEGATIVE: a cited appendix with no file yet says so', async () => {
+    mount([xixHere, plain], insights, appendices, { appendices: [{ appendix: 1, label: 'I', title: 'Appendix I' }], files: [] });
+    fireEvent.click(await screen.findByText('Introduction'));
+    expect(screen.getByTestId('appendix-folder-empty-introduction-I').textContent).toMatch(/no file in the library yet/);
   });
 });

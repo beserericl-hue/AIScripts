@@ -30,6 +30,7 @@ import {
   effectiveAppendixLinks,
   evidenceFileName,
   fileCitedIn,
+  introductionAppendices,
   AppendixCatalogEntry,
   filePlacements,
   FilePlacements,
@@ -41,7 +42,7 @@ import {
   toLibraryFileLite,
   LibraryFileLite,
 } from '../services/fileLibraryOrganizer';
-import { _loadOwnedSubmission, gatherNarrativeTuples, persistEvidenceDocChanges } from './aiReviewController';
+import { _loadOwnedSubmission, gatherNarrativeTuples, htmlToPlain, persistEvidenceDocChanges } from './aiReviewController';
 
 type AuthedRequest = Request & { user?: any };
 
@@ -144,7 +145,9 @@ export async function getLibraryInsights(req: AuthedRequest, res: Response): Pro
     };
   });
   const safeDuplicateIds = safeDuplicateCopies(evs, dups).map((d) => d.id);
-  res.json({ ok: true, appendices: catalog, files, safeDuplicateIds });
+  // Appendices the program introduction cites, with their files (Kennesaw Dec 10).
+  const introduction = introductionAppendices(htmlToPlain(submission.documentIntroduction), evs, catalog, (ev) => isCurriculumMatrixDocument(ev));
+  res.json({ ok: true, appendices: catalog, files, safeDuplicateIds, introduction });
 }
 
 export async function assignEvidenceToAppendix(req: AuthedRequest, res: Response): Promise<void> {
