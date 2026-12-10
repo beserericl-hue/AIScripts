@@ -55,9 +55,9 @@ const insights = [
   ins('pl', null, null, '12.d', []),
 ];
 
-function mount(evidence: any[], files: any[] = insights) {
+function mount(evidence: any[], files: any[] = insights, aps: any[] = appendices) {
   (api.get as any).mockImplementation((url: string) => Promise.resolve({
-    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices, files } : { evidence },
+    data: url.includes('/standards') ? standards : url.includes('/evidence-library/insights') ? { appendices: aps, files } : { evidence },
   }));
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -117,5 +117,31 @@ describe('appendix folders per answer', () => {
     fireEvent.click(await screen.findByText('Standard 12'));
     await screen.findByTestId('appendix-folder-12.d-XIX');
     expect(document.getElementById('file-spec-12-h')).toBeNull();
+  });
+
+  // Kennesaw Dec 10: Appendix IX is the CSHSE Baccalaureate Matrix (retired by the
+  // board). The file IS in the library (tagged excluded) — the folder must say so.
+  const apsIX = [...appendices, { appendix: 9, label: 'IX', title: 'Appendix IX — CSHSE Baccalaureate Matrix', citedIn: ['12.h'] }];
+  const matrixFile = doc('mx', 'APPENDIX IX CSHSE Baccalaureate Matrix.xlsx', { tags: ['excluded:curriculum-matrix'] });
+
+  it('POSITIVE: a cited appendix that is the excluded curriculum matrix shows the kept file, not "no file yet"', async () => {
+    mount([xixHere, plain, matrixFile], insights, apsIX);
+    fireEvent.click(await screen.findByText('Standard 12'));
+    const head = await screen.findByTestId('appendix-folder-matrix-12.h-IX');
+    expect(head.textContent).toMatch(/1 file · curriculum matrix, kept but not reviewed/);
+    expect(screen.queryByTestId('appendix-folder-empty-12.h-IX')).toBeNull();
+    fireEvent.click(screen.getByTestId('appendix-folder-toggle-12.h-IX'));
+    const folder = screen.getByTestId('appendix-folder-12.h-IX');
+    expect(within(folder).getByTestId('appendix-folder-matrix-note-12.h-IX').textContent).toMatch(/no longer reviews the\s+curriculum matrix/);
+    expect(within(folder).getByText('APPENDIX IX CSHSE Baccalaureate Matrix.xlsx')).toBeTruthy();
+  });
+
+  it('NEGATIVE: an excluded matrix named for ANOTHER appendix does not fill IX; IX still says no file yet', async () => {
+    const other = doc('m2', 'APPENDIX X Old Curriculum Matrix.xlsx', { tags: ['excluded:curriculum-matrix'] });
+    mount([xixHere, plain, other], insights, apsIX);
+    fireEvent.click(await screen.findByText('Standard 12'));
+    const empty = await screen.findByTestId('appendix-folder-empty-12.h-IX');
+    expect(empty.textContent).toMatch(/cited, but no file in the library yet/);
+    expect(screen.queryByTestId('appendix-folder-matrix-12.h-IX')).toBeNull();
   });
 });
